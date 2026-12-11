@@ -1,0 +1,7 @@
+theta_deg,vx_in_m_s,vx_out_m_s,vy_out_m_s,omega_out_rad_s,omega_slide_theory_rad_s,omega_to_slide_ratio,regime
+10.0,0.08816,0.07357,0.40408,14.59,360.0,0.0405,sticking_microslip
+20.0,0.18199,0.14844,0.40408,33.545,360.0,0.0932,sticking_microslip
+30.0,0.28868,0.21453,0.40408,74.149,360.0,0.206,sticking_microslip
+45.0,0.5,0.32522,0.40408,174.783,360.0,0.4855,sticking_microslip
+60.0,0.86603,0.55748,0.40408,308.548,360.0,0.8571,sticking_microslip
+75.0,1.86603,1.50439,0.40408,361.634,360.0,1.0045,gross_sliding

@@ -1,0 +1,9 @@
+case,boundary_type,n_theta,enable_dedup,metric_name,metric_value,secondary_torque_nm,max_overlap_pct,mesh_edge_dedup_count
+seam_bounce_dedup_ON,2tri_shared_edge,2,True,post_bounce_energy_rel_err_pct,0.0696,,3.0339,344
+seam_bounce_dedup_OFF,2tri_shared_edge,2,False,post_bounce_energy_rel_err_pct,-3.2296,,2.2794,0
+analytic_cylinder,analytic_CylinderWall3D,0,True,dynamic_repose_deg,43.314,0.001775,2.3347,0
+mesh_ntheta_24_dedup_ON,triangulated_MeshPart3D,24,True,dynamic_repose_deg,41.766,0.001729,2.1635,0
+mesh_ntheta_48_dedup_ON,triangulated_MeshPart3D,48,True,dynamic_repose_deg,42.163,0.001741,2.3768,0
+mesh_ntheta_96_dedup_ON,triangulated_MeshPart3D,96,True,dynamic_repose_deg,42.279,0.001741,2.6926,0
+mesh_ntheta_192_dedup_ON,triangulated_MeshPart3D,192,True,dynamic_repose_deg,44.158,0.001799,2.0072,0
+mesh_ntheta_48_dedup_OFF,triangulated_MeshPart3D,48,False,dynamic_repose_deg,42.163,0.001741,2.3768,0

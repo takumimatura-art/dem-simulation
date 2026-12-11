@@ -1,0 +1,12 @@
+node_modules/
+dist/
+.netlify/
+.env
+.DS_Store
+dem_cpp/build/
+dem_cpp/output/
+.pytest_cache/
+**/__pycache__/
+dem_cpp/runs/
+dem_cpp/output_stl_study/
+*:Zone.Identifier

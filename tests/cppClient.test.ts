@@ -1,0 +1,189 @@
+import { describe, it, expect } from 'vitest';
+import { buildCppProjectPayload } from '../src/physics/cppClient';
+import { getPreset } from '../src/physics/presets';
+import {
+  DEFAULT_CPP_CONFIG,
+  DEFAULT_SIM_PARAMS,
+  cloneParticleTypes,
+} from '../src/types/sim';
+
+describe('buildCppProjectPayload', () => {
+  it('passes pt.density directly as SI kg/m^3 without legacy < 50 scaling', () => {
+    const types = cloneParticleTypes(DEFAULT_SIM_PARAMS.particleTypes);
+    types[0].density = 25; // Would previously have been multiplied by 1000
+    types[1].density = 1150;
+    types[2].density = 42;
+
+    const payload = buildCppProjectPayload({
+      params: { ...DEFAULT_SIM_PARAMS, particleTypes: types },
+      cppConfig: { ...DEFAULT_CPP_CONFIG },
+      spawnPoints: [],
+      zones: [],
+      preset: getPreset('hopper'),
+    });
+
+    const project = payload.project as {
+      params: { particleTypes: Array<{ density: number }> };
+    };
+    expect(project.params.particleTypes[0].density).toBe(25);
+    expect(project.params.particleTypes[1].density).toBe(1150);
+    expect(project.params.particleTypes[2].density).toBe(42);
+  });
+
+  it('passes exact cpp.youngsModulusPa without multiplying by legacy pt.stiffnessScale', () => {
+    const types = cloneParticleTypes(DEFAULT_SIM_PARAMS.particleTypes);
+    types[0].stiffnessScale = 3.5;
+    types[1].stiffnessScale = 0.25;
+    types[2].stiffnessScale = 5.0;
+
+    const payload = buildCppProjectPayload({
+      params: { ...DEFAULT_SIM_PARAMS, particleTypes: types },
+      cppConfig: { ...DEFAULT_CPP_CONFIG, youngsModulusPa: 2.5e7, poissonRatio: 0.28 },
+      spawnPoints: [],
+      zones: [],
+      preset: getPreset('hopper'),
+    });
+
+    const project = payload.project as {
+      params: {
+        particleTypes: Array<{ youngsModulusPa: number; poissonRatio: number }>;
+      };
+    };
+    for (const pt of project.params.particleTypes) {
+      expect(pt.youngsModulusPa).toBe(2.5e7);
+      expect(pt.poissonRatio).toBe(0.28);
+    }
+  });
+
+  it('serializes explicit resolved zone roles so zone-mesh stays custom instead of falling back by index', () => {
+    const preset = getPreset('custom-3mf');
+    const payload = buildCppProjectPayload({
+      params: { ...DEFAULT_SIM_PARAMS, presetId: 'custom-3mf' },
+      cppConfig: { ...DEFAULT_CPP_CONFIG },
+      spawnPoints: [],
+      zones: [
+        {
+          id: 'zone-mesh',
+          label: 'メッシュ領域',
+          x: 0,
+          y: 0,
+          z: 0,
+          halfX: 0.5,
+          halfY: 0.5,
+          halfZ: 0.5,
+          colorHex: 0x38bdf8,
+          enabled: true,
+          insideCount: 0,
+          enteredCount: 0,
+          exitedCount: 0,
+          entryRate: 0,
+          exitRate: 0,
+        },
+        {
+          id: 'z2',
+          label: 'Zone #2',
+          role: 'left-chamber',
+          x: 0,
+          y: 0,
+          z: -0.5,
+          halfX: 0.2,
+          halfY: 0.2,
+          halfZ: 0.2,
+          colorHex: 0x34d399,
+          enabled: true,
+          insideCount: 0,
+          enteredCount: 0,
+          exitedCount: 0,
+          entryRate: 0,
+          exitRate: 0,
+        },
+      ],
+      preset,
+    });
+
+    const project = payload.project as {
+      zones: Array<{ id: string; role?: string }>;
+    };
+    expect(project.zones[0].role).toBe('custom');
+    expect(project.zones[1].role).toBe('left-chamber');
+    expect(preset.defaultZones?.[0].role).toBe('custom');
+  });
+
+  it('configures settling with waitForSpawners=true and keeps nozzles enabled for spawn-then-rotate mode', () => {
+    const payload = buildCppProjectPayload({
+      params: DEFAULT_SIM_PARAMS,
+      cppConfig: {
+        ...DEFAULT_CPP_CONFIG,
+        experimentMode: 'spawn-then-rotate',
+        settling: {
+          enabled: false,
+          maxSettlingTimeSec: 0,
+          velocityThresholdMS: 0.02,
+          rampUpTimeSec: 0.05,
+        },
+      },
+      spawnPoints: [
+        {
+          id: 'sp-1',
+          name: 'Inlet',
+          x: 0,
+          y: 0.2,
+          z: 0.3,
+          radius: 0.05,
+          quantity: 500,
+          emitted: 0,
+          rate: 250,
+          enabled: true,
+        },
+      ],
+      zones: [],
+      preset: getPreset('hopper'),
+    });
+
+    const project = payload.project as {
+      params: { cpp: { settling: { enabled: boolean; waitForSpawners?: boolean; maxSettlingTimeSec: number } } };
+      spawnPoints: Array<{ enabled: boolean }>;
+      initialFill?: unknown;
+    };
+    expect(project.initialFill).toBeUndefined();
+    expect(project.spawnPoints[0].enabled).toBe(true);
+    expect(project.params.cpp.settling.enabled).toBe(true);
+    expect(project.params.cpp.settling.waitForSpawners).toBe(true);
+    expect(project.params.cpp.settling.maxSettlingTimeSec).toBe(0);
+  });
+
+  it('serializes dual-chamber batch counts and particle types into initialFill in batch-settle mode', () => {
+    const payload = buildCppProjectPayload({
+      params: DEFAULT_SIM_PARAMS,
+      cppConfig: {
+        ...DEFAULT_CPP_CONFIG,
+        experimentMode: 'batch-settle',
+        batchRightCount: 1200,
+        batchLeftCount: 800,
+        batchRightParticleType: 0,
+        batchLeftParticleType: 1,
+        batchTargetMassKg: 0,
+      },
+      spawnPoints: [],
+      zones: [],
+      preset: getPreset('hopper'),
+    });
+
+    const project = payload.project as {
+      initialFill?: {
+        enabled: boolean;
+        count: number;
+        rightCount?: number;
+        leftCount?: number;
+        rightParticleType?: number;
+        leftParticleType?: number;
+      };
+    };
+    expect(project.initialFill?.enabled).toBe(true);
+    expect(project.initialFill?.count).toBe(2000);
+    expect(project.initialFill?.rightCount).toBe(1200);
+    expect(project.initialFill?.leftCount).toBe(800);
+    expect(project.initialFill?.rightParticleType).toBe(0);
+    expect(project.initialFill?.leftParticleType).toBe(1);
+  });
+});
