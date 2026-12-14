@@ -447,8 +447,8 @@ describe('Project Serializer (.demsim.json) Verification Suite', () => {
           syncAll: false,
           pairs: {
             ...DEFAULT_SIM_PARAMS.interactionMatrix.pairs,
-            aa: { restitution: 0.6, slidingFriction: 0.8, rollingFriction: 0.12, cohesion: 1.5 },
-            aWall: { restitution: 0.3, slidingFriction: 0.1, rollingFriction: 0.01, cohesion: 0.0 },
+            aa: { restitution: 0.6, slidingFriction: 0.8, rollingFriction: 0.12, rollingStiffnessRatio: 2.5, rollingDampingRatio: 0.45, cohesion: 1.5 },
+            aWall: { restitution: 0.3, slidingFriction: 0.1, rollingFriction: 0.01, rollingStiffnessRatio: 1.8, rollingDampingRatio: 0.35, cohesion: 0.0 },
           },
         },
       };
@@ -736,6 +736,179 @@ describe('Project Serializer (.demsim.json) Verification Suite', () => {
       expect(data.params.cpp?.batchLeftCount).toBe(600);
       expect(data.params.cpp?.batchRightParticleType).toBe(0);
       expect(data.params.cpp?.batchLeftParticleType).toBe(1);
+    });
+  });
+  describe('Wall Materials, materialId, Initial Angle & Type C Rolling Ratios', () => {
+    it('round-trips wallMaterials, per-pair alpha_r/eta_r, initialRotationAngleDeg and partMaterials', () => {
+      const params: SimParams = {
+        ...DEFAULT_SIM_PARAMS,
+        presetId: 'custom-3mf',
+        meshMotionMode: 'rotate-z',
+        initialRotationAngleDeg: 90,
+        interactionMatrix: {
+          syncAll: false,
+          pairs: {
+            ...DEFAULT_SIM_PARAMS.interactionMatrix.pairs,
+            aa: {
+              restitution: 0.6,
+              slidingFriction: 0.25,
+              rollingFriction: 0.02,
+              rollingStiffnessRatio: 2.5,
+              rollingDampingRatio: 0.45,
+              cohesion: 0,
+            },
+          },
+          wallMaterials: [
+            {
+              label: 'AcrylicOuter',
+              youngsModulusPa: 3.0e9,
+              poissonRatio: 0.37,
+              restitution: 0.7,
+              slidingFriction: 0.22,
+              rollingFriction: 0.01,
+              rollingStiffnessRatio: 1.0,
+              rollingDampingRatio: 0.3,
+              cohesion: 0,
+            },
+            {
+              label: 'PLAScrew',
+              youngsModulusPa: 2.4e9,
+              poissonRatio: 0.35,
+              restitution: 0.55,
+              slidingFriction: 0.42,
+              rollingFriction: 0.03,
+              rollingStiffnessRatio: 1.5,
+              rollingDampingRatio: 0.4,
+              cohesion: 0,
+              pairs: {
+                bWall: {
+                  restitution: 0.5,
+                  slidingFriction: 0.5,
+                  rollingFriction: 0.04,
+                  rollingStiffnessRatio: 1.2,
+                  rollingDampingRatio: 0.25,
+                  cohesion: 0,
+                },
+              },
+            },
+          ],
+        },
+      };
+      const json = serializeProject({
+        params,
+        colorMode: 'type',
+        spawnPoints: [],
+        zones: [],
+        customMesh: {
+          name: 'drum.3mf',
+          rawBuffer: new Uint8Array([1, 2, 3, 4]).buffer,
+          zUpToYUp: true,
+          scale: 1,
+          addFloor: false,
+          spawnerLocation: 'center',
+          partRoles: { 'part-1': 'stationary', 'part-2': 'rotating' },
+          partMaterials: { 'part-1': 0, 'part-2': 1, 'extra-1': 1 },
+          extraParts: [
+            {
+              id: 'extra-1',
+              name: 'blade.stl',
+              rawBuffer: new Uint8Array([5, 6, 7]).buffer,
+              role: 'rotating',
+              materialId: 1,
+            },
+          ],
+        },
+      });
+      const raw = JSON.parse(json) as {
+        params: {
+          initialRotationAngleDeg: number;
+          interactionMatrix: { wallMaterials: unknown[] };
+        };
+        customMesh: {
+          partMaterials: Record<string, number>;
+          extraParts: Array<{ materialId?: number }>;
+        };
+      };
+      expect(raw.params.initialRotationAngleDeg).toBe(90);
+      expect(raw.params.interactionMatrix.wallMaterials).toHaveLength(2);
+      expect(raw.customMesh.partMaterials).toEqual({
+        'part-1': 0,
+        'part-2': 1,
+        'extra-1': 1,
+      });
+      expect(raw.customMesh.extraParts[0].materialId).toBe(1);
+
+      const { data, extraMeshParts } = parseProjectJson(json);
+      expect(data.params.initialRotationAngleDeg).toBe(90);
+      expect(data.params.interactionMatrix.pairs.aa.rollingStiffnessRatio).toBeCloseTo(2.5, 6);
+      expect(data.params.interactionMatrix.pairs.aa.rollingDampingRatio).toBeCloseTo(0.45, 6);
+      const wallMaterials = data.params.interactionMatrix.wallMaterials!;
+      expect(wallMaterials).toHaveLength(2);
+      expect(wallMaterials[0].label).toBe('AcrylicOuter');
+      expect(wallMaterials[0].youngsModulusPa).toBeCloseTo(3.0e9, 0);
+      expect(wallMaterials[1].slidingFriction).toBeCloseTo(0.42, 6);
+      expect(wallMaterials[1].rollingStiffnessRatio).toBeCloseTo(1.5, 6);
+      expect(wallMaterials[1].pairs?.bWall?.slidingFriction).toBeCloseTo(0.5, 6);
+      expect(data.customMesh?.partMaterials).toEqual({
+        'part-1': 0,
+        'part-2': 1,
+        'extra-1': 1,
+      });
+      expect(extraMeshParts[0].materialId).toBe(1);
+    });
+
+    it('loads legacy projects without the new keys with loader defaults', () => {
+      const legacyJson = JSON.stringify({
+        format: 'dem-particle-sim-project',
+        version: 1,
+        params: {
+          presetId: 'hopper',
+          restitution: 0.65,
+          friction: 0.72,
+          interactionMatrix: {
+            syncAll: true,
+            pairs: {
+              aa: { restitution: 0.6, slidingFriction: 0.8, rollingFriction: 0.12, cohesion: 0 },
+            },
+          },
+        },
+        spawnPoints: [],
+        zones: [],
+        customMesh: null,
+      });
+      const { data } = parseProjectJson(legacyJson);
+      expect(data.params.initialRotationAngleDeg).toBeUndefined();
+      expect(data.params.interactionMatrix.wallMaterials).toBeUndefined();
+      expect(data.params.interactionMatrix.pairs.aa.rollingStiffnessRatio).toBeCloseTo(1.0, 6);
+      expect(data.params.interactionMatrix.pairs.aa.rollingDampingRatio).toBeCloseTo(0.3, 6);
+    });
+
+    it('lifts cpp.wallMaterials / cpp.initialRotationAngleDeg and global rolling ratios', () => {
+      const json = JSON.stringify({
+        format: 'dem-particle-sim-project',
+        version: 1,
+        params: {
+          presetId: 'hopper',
+          rollingStiffnessRatio: 1.6,
+          rollingDampingRatio: 0.42,
+          cpp: {
+            initialRotationAngleDeg: -45,
+            wallMaterials: [
+              { label: 'Steel', slidingFriction: 0.3, restitution: 0.6, rollingFriction: 0.02 },
+            ],
+          },
+        },
+        spawnPoints: [],
+        zones: [],
+        customMesh: null,
+      });
+      const { data } = parseProjectJson(json);
+      expect(data.params.initialRotationAngleDeg).toBe(-45);
+      expect(data.params.cpp?.initialRotationAngleDeg).toBe(-45);
+      expect(data.params.interactionMatrix.pairs.aa.rollingStiffnessRatio).toBeCloseTo(1.6, 6);
+      expect(data.params.interactionMatrix.pairs.aWall.rollingDampingRatio).toBeCloseTo(0.42, 6);
+      expect(data.params.interactionMatrix.wallMaterials?.[0].label).toBe('Steel');
+      expect(data.params.interactionMatrix.wallMaterials?.[0].slidingFriction).toBeCloseTo(0.3, 6);
     });
   });
 });

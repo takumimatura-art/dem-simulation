@@ -176,6 +176,31 @@ function bootstrap(): void {
   let latestSpawnPoints: SpawnPoint3D[] = [];
   let latestZones: RegionZone3D[] = [];
 
+  const initialRotationRad = (): number =>
+    ((params.initialRotationAngleDeg ?? 0) * Math.PI) / 180;
+
+  // Reflect initialRotationAngleDeg in the Three.js preview posture.
+  // Custom mesh: meshTransform rot_* already include the initial angle on the
+  // C++ side (mesh_transform_.angle), so mirror that here. Preset drum:
+  // totalRotationAngleRad is 0-based, so the display angle adds the initial.
+  const applyInitialAnglePreview = (): void => {
+    const rad = initialRotationRad();
+    if (params.presetId === 'custom-3mf') {
+      latestMeshTransform = {
+        x: 0,
+        y: 0,
+        z: 0,
+        rx: params.meshMotionMode === 'rotate-x' ? rad : 0,
+        ry: params.meshMotionMode === 'rotate-y' ? rad : 0,
+        rz: params.meshMotionMode === 'rotate-z' ? rad : 0,
+      };
+      boundaryMesh.updateMeshTransform(latestMeshTransform);
+    } else {
+      latestDrumAngle = rad;
+      boundaryMesh.updateDrumAngle(latestDrumAngle);
+    }
+  };
+
   const interaction: InteractionState = {
     active: false,
     mode: 'spawn',
@@ -328,7 +353,7 @@ function bootstrap(): void {
         hasActiveDrive: s.rpm > 1e-4,
       },
     };
-    latestDrumAngle = s.totalRotationAngleRad;
+    latestDrumAngle = s.totalRotationAngleRad + initialRotationRad();
     latestMeshTransform = {
       x: s.meshTransform.posX,
       y: s.meshTransform.posY,
@@ -519,7 +544,10 @@ function bootstrap(): void {
         const mt = msg.stats.meshTransform;
         cppReplayBuffer.push({
           simTime: msg.stats.simTime,
-          rotationAngleRad: msg.stats.totalRotationAngleRad,
+          // Display angle incl. initialRotationAngleDeg; meshTransform rot_*
+          // below already include it via mesh_transform_.angle on the C++ side
+          rotationAngleRad:
+            msg.stats.totalRotationAngleRad + initialRotationRad(),
           completedRevolutions: msg.stats.completedRevolutions,
           totalParticles: msg.stats.particleCount,
           renderedParticles: pendingCppFrame.rendered,
@@ -585,6 +613,8 @@ function bootstrap(): void {
             addFloor: customMeshConfig.addFloor,
             spawnerLocation: customMeshConfig.spawnerLocation,
             rawBuffer: customMeshConfig.rawBuffer,
+            partMaterials: customMeshConfig.partMaterials,
+            materialId: customMeshConfig.materialId,
           }
         : null,
     });
@@ -644,6 +674,8 @@ function bootstrap(): void {
     if (fitCamera) {
       sceneManager.fitBounds(preset.bounds);
     }
+    // setPreset() resets group rotations to 0; restore the initial posture
+    applyInitialAnglePreview();
   };
 
   const loadScenario = (
@@ -676,6 +708,8 @@ function bootstrap(): void {
       preserveOrigin: config.preserveOrigin ?? (config.scaleMode === 'real-mm'),
       referenceMaxMm: config.referenceMaxMm,
       partRoles: config.partRoles,
+      partMaterials: config.partMaterials,
+      materialId: config.materialId,
       extraParts: config.extraParts,
     });
     if (parsed.triangleCount <= 0) {
@@ -712,6 +746,7 @@ function bootstrap(): void {
         rotRadiusX: p.rotRadiusX,
         rotRadiusY: p.rotRadiusY,
         rotRadiusZ: p.rotRadiusZ,
+        materialId: p.materialId ?? 0,
       })),
     };
   };
@@ -793,6 +828,7 @@ function bootstrap(): void {
     preserveOrigin?: boolean;
     referenceMaxMm?: number;
     partRoles?: CustomMeshConfig['partRoles'];
+    partMaterials?: CustomMeshConfig['partMaterials'];
   }): void => {
     if (!customMeshConfig) {
       return;
@@ -990,6 +1026,8 @@ function bootstrap(): void {
           preserveOrigin: data.customMesh.preserveOrigin,
           referenceMaxMm: data.customMesh.referenceMaxMm,
           partRoles: data.customMesh.partRoles,
+          partMaterials: data.customMesh.partMaterials,
+          materialId: data.customMesh.materialId,
           extraParts: extraMeshParts,
         };
         const rebuilt = rebuildCustomPreset(nextConfig);
@@ -1042,6 +1080,7 @@ function bootstrap(): void {
 
       controlPanel.setError(null);
       controlPanel.setParams(params);
+      applyInitialAnglePreview();
       controlPanel.setColorMode(colorMode);
       colorbarOverlay.setState(
         colorMode,
@@ -1129,6 +1168,7 @@ function bootstrap(): void {
       latestSpawnPoints = snap.spawnPoints.map((p) => ({ ...p }));
       latestZones = snap.zones.map((z) => ({ ...z }));
       controlPanel.setParams(params);
+      applyInitialAnglePreview();
       controlPanel.setSpawnPoints(latestSpawnPoints, selectedSpawnPointId);
       controlPanel.setZones(latestZones, selectedZoneId);
       boundaryMesh.updateSpawnPoints(latestSpawnPoints, selectedSpawnPointId);
@@ -1159,6 +1199,9 @@ function bootstrap(): void {
       onParamsChange: (nextParams) => {
         const meshMotionModeChanged =
           nextParams.meshMotionMode !== params.meshMotionMode;
+        const initialAngleChanged =
+          (nextParams.initialRotationAngleDeg ?? 0) !==
+          (params.initialRotationAngleDeg ?? 0);
         const ageScaleChanged =
           nextParams.rtdAgeScaleMax !== params.rtdAgeScaleMax;
         const typeColorsOrEnabledChanged = nextParams.particleTypes.some(
@@ -1168,6 +1211,9 @@ function bootstrap(): void {
             t.label !== params.particleTypes[i]?.label
         );
         params = nextParams;
+        if (initialAngleChanged || meshMotionModeChanged) {
+          applyInitialAnglePreview();
+        }
         if (meshMotionModeChanged && customPreset && customMeshBounds) {
           const nextGate = computeCustomMeshMeasurementGate(
             customMeshBounds,

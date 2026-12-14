@@ -665,6 +665,7 @@ export function createCustomMeshPreset(
     triangles: Float32Array;
     triangleCount: number;
     role: 'rotating' | 'stationary';
+    materialId?: number;
   }[]
 ): PresetDefinition {
   const rawSpanX = Math.max(1e-4, meshBounds.maxX - meshBounds.minX);
@@ -689,6 +690,7 @@ export function createCustomMeshPreset(
           name: p.name,
           partId: p.id,
           isStationary: p.role === 'stationary',
+          materialId: p.materialId ?? 0,
         }))
       : [
           {

@@ -41,6 +41,10 @@ export interface Parse3MFOptions {
   preserveOrigin?: boolean;
   referenceMaxMm?: number;
   partRoles?: Record<string, CustomMeshPartRole>;
+  /** Per-part wall material index keyed by part ID (or part name) */
+  partMaterials?: Record<string, number>;
+  /** Default wall material index for primary parts */
+  materialId?: number;
   extraParts?: readonly ExtraCustomMeshPart[];
 }
 
@@ -54,6 +58,8 @@ interface NormalizedOptions {
   preserveOrigin: boolean;
   referenceMaxMm?: number;
   partRoles: Record<string, CustomMeshPartRole>;
+  partMaterials: Record<string, number>;
+  materialId: number;
   extraParts: readonly ExtraCustomMeshPart[];
 }
 
@@ -72,6 +78,7 @@ interface RawPartChunk {
   buffer: GrowableFloatBuffer;
   bounds: RawBounds;
   defaultRole: CustomMeshPartRole;
+  defaultMaterialId?: number;
 }
 
 const DEFAULT_TARGET_MAX_SPAN = 7.2;
@@ -185,6 +192,11 @@ function validateParseOptions(
       ? Number(options.referenceMaxMm)
       : undefined;
   const partRoles = options?.partRoles ?? {};
+  const partMaterials = options?.partMaterials ?? {};
+  const materialId =
+    options?.materialId !== undefined && Number.isFinite(options.materialId)
+      ? Math.max(0, Math.round(options.materialId))
+      : 0;
   const extraParts = options?.extraParts ?? [];
 
   if (!(buffer instanceof ArrayBuffer) || buffer.byteLength === 0) {
@@ -207,6 +219,8 @@ function validateParseOptions(
     preserveOrigin,
     referenceMaxMm,
     partRoles,
+    partMaterials,
+    materialId,
     extraParts,
   };
 }
@@ -429,6 +443,7 @@ function splitDisconnectedComponents(
       buffer: subBuf,
       bounds: subBounds,
       defaultRole: chunk.defaultRole,
+      defaultMaterialId: chunk.defaultMaterialId,
     });
   }
 
@@ -743,6 +758,15 @@ function finalizeMultiPartMeshResult(
 
       const role: CustomMeshPartRole =
         options.partRoles[chunk.id] ?? chunk.defaultRole;
+      const materialId = Math.max(
+        0,
+        Math.round(
+          options.partMaterials[chunk.id] ??
+            options.partMaterials[chunk.name] ??
+            chunk.defaultMaterialId ??
+            options.materialId
+        )
+      );
       parsedParts.push({
         id: chunk.id,
         name: chunk.name,
@@ -764,6 +788,7 @@ function finalizeMultiPartMeshResult(
         rotRadiusY: Math.sqrt(pMaxRySq),
         rotRadiusZ: Math.sqrt(pMaxRzSq),
         role,
+        materialId,
       });
     }
   }
@@ -855,6 +880,9 @@ function appendExtraPartChunks(
         sc.name = ep.name || sc.name;
       }
       sc.defaultRole = ep.role ?? 'stationary';
+      if (ep.materialId !== undefined) {
+        sc.defaultMaterialId = ep.materialId;
+      }
       allChunks.push(sc);
       expandRawBounds(combinedBounds, sc.bounds);
     }

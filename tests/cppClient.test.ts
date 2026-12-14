@@ -186,4 +186,75 @@ describe('buildCppProjectPayload', () => {
     expect(project.initialFill?.rightParticleType).toBe(0);
     expect(project.initialFill?.leftParticleType).toBe(1);
   });
+  it('passes wallMaterials, initialRotationAngleDeg and mesh part materialId to the C++ payload', () => {
+    const basePreset = getPreset('hopper');
+    const preset = {
+      ...basePreset,
+      boundaries: [
+        {
+          kind: 'mesh' as const,
+          triangles: new Float32Array([0, 0, 0, 0.1, 0, 0, 0, 0.1, 0]),
+          triangleCount: 1,
+          name: 'ScrewBlade',
+          partId: 'part-2',
+          isStationary: false,
+          materialId: 1,
+        },
+      ],
+    };
+    const payload = buildCppProjectPayload({
+      params: {
+        ...DEFAULT_SIM_PARAMS,
+        presetId: 'custom-3mf',
+        initialRotationAngleDeg: 90,
+        interactionMatrix: {
+          ...DEFAULT_SIM_PARAMS.interactionMatrix,
+          wallMaterials: [
+            {
+              label: 'AcrylicOuter',
+              youngsModulusPa: 3.0e9,
+              poissonRatio: 0.37,
+              restitution: 0.7,
+              slidingFriction: 0.22,
+              rollingFriction: 0.01,
+              rollingStiffnessRatio: 1.0,
+              rollingDampingRatio: 0.3,
+              cohesion: 0,
+            },
+            {
+              label: 'PLAScrew',
+              youngsModulusPa: 2.4e9,
+              poissonRatio: 0.35,
+              restitution: 0.55,
+              slidingFriction: 0.42,
+              rollingFriction: 0.03,
+              rollingStiffnessRatio: 1.5,
+              rollingDampingRatio: 0.4,
+              cohesion: 0,
+            },
+          ],
+        },
+      },
+      cppConfig: { ...DEFAULT_CPP_CONFIG },
+      spawnPoints: [],
+      zones: [],
+      preset,
+    });
+    const project = payload.project as {
+      params: {
+        initialRotationAngleDeg: number;
+        cpp: { initialRotationAngleDeg: number };
+        interactionMatrix: { wallMaterials: Array<{ label: string }> };
+      };
+      meshParts: Array<{ name: string; materialId: number }>;
+    };
+    expect(project.params.initialRotationAngleDeg).toBe(90);
+    expect(project.params.cpp.initialRotationAngleDeg).toBe(90);
+    expect(project.params.interactionMatrix.wallMaterials.map((w) => w.label)).toEqual([
+      'AcrylicOuter',
+      'PLAScrew',
+    ]);
+    expect(project.meshParts).toHaveLength(1);
+    expect(project.meshParts[0].materialId).toBe(1);
+  });
 });

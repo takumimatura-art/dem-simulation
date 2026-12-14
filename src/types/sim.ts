@@ -59,12 +59,81 @@ export interface PairInteraction {
   restitution: number;
   slidingFriction: number;
   rollingFriction: number;
+  /** Type C rolling stiffness ratio alpha_r (k_r = alpha_r * k_t * R*^2) */
+  rollingStiffnessRatio: number;
+  /** Type C rolling damping ratio eta_r */
+  rollingDampingRatio: number;
   cohesion: number;
+}
+
+export const DEFAULT_ROLLING_STIFFNESS_RATIO = 1.0;
+export const DEFAULT_ROLLING_DAMPING_RATIO = 0.3;
+
+/**
+ * Wall-material-specific contact properties (`interactionMatrix.wallMaterials[i]`).
+ * Mesh parts reference an entry by index via `materialId` (see project_loader.py).
+ * The flat fields are the base pair applied to every particle type; optional
+ * `pairs` entries override individual particle types (aWall / bWall / cWall).
+ */
+export interface WallMaterialConfig {
+  label: string;
+  youngsModulusPa: number;
+  poissonRatio: number;
+  restitution: number;
+  slidingFriction: number;
+  rollingFriction: number;
+  rollingStiffnessRatio: number;
+  rollingDampingRatio: number;
+  cohesion: number;
+  pairs?: Partial<Record<'aWall' | 'bWall' | 'cWall', PairInteraction>>;
 }
 
 export interface InteractionMatrixConfig {
   syncAll: boolean;
   pairs: Record<InteractionPairKey, PairInteraction>;
+  /** Optional per-wall-material contact table; absent = single shared wall pair */
+  wallMaterials?: WallMaterialConfig[];
+}
+
+export function cloneWallMaterials(
+  materials: readonly WallMaterialConfig[] | undefined
+): WallMaterialConfig[] | undefined {
+  if (!materials || materials.length === 0) {
+    return undefined;
+  }
+  return materials.map((m) => ({
+    ...m,
+    ...(m.pairs
+      ? {
+          pairs: {
+            ...(m.pairs.aWall ? { aWall: { ...m.pairs.aWall } } : {}),
+            ...(m.pairs.bWall ? { bWall: { ...m.pairs.bWall } } : {}),
+            ...(m.pairs.cWall ? { cWall: { ...m.pairs.cWall } } : {}),
+          },
+        }
+      : {}),
+  }));
+}
+
+export function createDefaultWallMaterial(
+  index: number,
+  basePair?: PairInteraction,
+  wallYoungsModulusPa = 2e8,
+  wallPoissonRatio = 0.3
+): WallMaterialConfig {
+  return {
+    label: `Wall Material #${index}`,
+    youngsModulusPa: wallYoungsModulusPa,
+    poissonRatio: wallPoissonRatio,
+    restitution: basePair?.restitution ?? 0.35,
+    slidingFriction: basePair?.slidingFriction ?? 0.45,
+    rollingFriction: basePair?.rollingFriction ?? 0.02,
+    rollingStiffnessRatio:
+      basePair?.rollingStiffnessRatio ?? DEFAULT_ROLLING_STIFFNESS_RATIO,
+    rollingDampingRatio:
+      basePair?.rollingDampingRatio ?? DEFAULT_ROLLING_DAMPING_RATIO,
+    cohesion: basePair?.cohesion ?? 0.0,
+  };
 }
 
 export type MaterialPresetId =
@@ -166,12 +235,16 @@ export function createUniformInteractionMatrix(
   slidingFriction = 0.45,
   rollingFriction = 0.0,
   cohesion = 0.0,
-  syncAll = true
+  syncAll = true,
+  rollingStiffnessRatio = DEFAULT_ROLLING_STIFFNESS_RATIO,
+  rollingDampingRatio = DEFAULT_ROLLING_DAMPING_RATIO
 ): InteractionMatrixConfig {
   const makePair = (): PairInteraction => ({
     restitution,
     slidingFriction,
     rollingFriction,
+    rollingStiffnessRatio,
+    rollingDampingRatio,
     cohesion,
   });
   return {
@@ -198,8 +271,10 @@ export function cloneInteractionMatrix(
   matrix: InteractionMatrixConfig
 ): InteractionMatrixConfig {
   const p = matrix.pairs;
+  const wallMaterials = cloneWallMaterials(matrix.wallMaterials);
   return {
     syncAll: Boolean(matrix.syncAll),
+    ...(wallMaterials ? { wallMaterials } : {}),
     pairs: {
       aa: { ...p.aa },
       bb: { ...p.bb },
@@ -230,18 +305,24 @@ export function createMaterialPresetMatrix(
         restitution: 0.45,
         slidingFriction: 0.08,
         rollingFriction: 0.005,
+        rollingStiffnessRatio: DEFAULT_ROLLING_STIFFNESS_RATIO,
+        rollingDampingRatio: DEFAULT_ROLLING_DAMPING_RATIO,
         cohesion: 0.0,
       };
       m.pairs.bWall = {
         restitution: 0.45,
         slidingFriction: 0.08,
         rollingFriction: 0.005,
+        rollingStiffnessRatio: DEFAULT_ROLLING_STIFFNESS_RATIO,
+        rollingDampingRatio: DEFAULT_ROLLING_DAMPING_RATIO,
         cohesion: 0.0,
       };
       m.pairs.cWall = {
         restitution: 0.45,
         slidingFriction: 0.08,
         rollingFriction: 0.005,
+        rollingStiffnessRatio: DEFAULT_ROLLING_STIFFNESS_RATIO,
+        rollingDampingRatio: DEFAULT_ROLLING_DAMPING_RATIO,
         cohesion: 0.0,
       };
       return m;
@@ -306,6 +387,8 @@ export interface CppEngineConfig {
   settling?: CppSettlingConfig;
   /** Time-series VTP interval [s] (0 = final snapshot only) */
   vtpIntervalSec?: number;
+  /** Mirror of SimParams.initialRotationAngleDeg (project_loader.py checks cpp first) */
+  initialRotationAngleDeg?: number;
 }
 
 export type CppExportKind =
@@ -498,6 +581,7 @@ export interface CppStatsSnapshot {
 export interface CppReplayFrame {
   readonly frameIndex: number;
   readonly simTime: number;
+  /** Drum display angle [rad] including initialRotationAngleDeg (not the 0-based total) */
   readonly rotationAngleRad: number;
   readonly completedRevolutions: number;
   readonly totalParticles: number;
@@ -661,6 +745,8 @@ export interface CustomMeshPartInfo {
   name: string;
   triangleCount: number;
   role: CustomMeshPartRole;
+  /** Index into interactionMatrix.wallMaterials (0 = first / shared wall pair) */
+  materialId?: number;
   rawBounds: DomainBounds3D;
   bounds: DomainBounds3D;
   rotRadiusX?: number;
@@ -673,6 +759,8 @@ export interface ExtraCustomMeshPart {
   name: string;
   rawBuffer: ArrayBuffer;
   role: CustomMeshPartRole;
+  /** Index into interactionMatrix.wallMaterials */
+  materialId?: number;
 }
 
 export interface SavedExtraCustomMeshPart {
@@ -680,6 +768,8 @@ export interface SavedExtraCustomMeshPart {
   name: string;
   dataBase64: string;
   role: CustomMeshPartRole;
+  /** Index into interactionMatrix.wallMaterials */
+  materialId?: number;
 }
 
 /**
@@ -695,6 +785,8 @@ export interface MeshWall3D {
   readonly isStationary?: boolean;
   /** Optional part identifier for multi-part 3MF/STL assemblies */
   readonly partId?: string;
+  /** Index into interactionMatrix.wallMaterials */
+  readonly materialId?: number;
 }
 
 export type BoundaryShape3D = QuadWall3D | CylinderWall3D | ConeWall3D | MeshWall3D;
@@ -716,6 +808,10 @@ export interface CustomMeshConfig {
   referenceMaxMm?: number;
   /** Per-part role overrides ('rotating' | 'stationary') keyed by part ID */
   partRoles?: Record<string, CustomMeshPartRole>;
+  /** Per-part wall material index (into interactionMatrix.wallMaterials) keyed by part ID */
+  partMaterials?: Record<string, number>;
+  /** Default wall material index for primary mesh parts without a partMaterials entry */
+  materialId?: number;
   /** Additional imported .3mf / .stl part files (e.g., stationary hood/partition or rotor) */
   extraParts?: ExtraCustomMeshPart[];
 }
@@ -732,6 +828,10 @@ export interface SavedCustomMeshData {
   preserveOrigin?: boolean;
   referenceMaxMm?: number;
   partRoles?: Record<string, CustomMeshPartRole>;
+  /** Per-part wall material index (into interactionMatrix.wallMaterials) keyed by part ID */
+  partMaterials?: Record<string, number>;
+  /** Default wall material index for primary mesh parts without a partMaterials entry */
+  materialId?: number;
   extraParts?: SavedExtraCustomMeshPart[];
 }
 
@@ -1095,6 +1195,8 @@ export interface SimParams {
   airDrag: number;
   meshMotionMode: MeshMotionMode;
   meshMotionSpeed: number;
+  /** Initial rotation angle of the rotating mesh/drum [deg] (absent = 0) */
+  initialRotationAngleDeg?: number;
   rtdAgeScaleMax: number;
   particleTypes: [ParticleTypeConfig, ParticleTypeConfig, ParticleTypeConfig];
   interactionMatrix: InteractionMatrixConfig;

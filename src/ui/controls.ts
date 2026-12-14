@@ -33,12 +33,15 @@ import {
   SpawnOrderMode,
   SpawnPoint3D,
   ToolMode,
+  WallMaterialConfig,
   ZONE_PALETTE_HEX,
   ZoneCylinderAxis,
   ZoneRole,
   ZoneShapeMode,
   cloneInteractionMatrix,
   cloneParticleTypes,
+  cloneWallMaterials,
+  createDefaultWallMaterial,
   createMaterialPresetMatrix,
 } from '../types/sim';
 import { resolveZoneRole } from '../physics/presets';
@@ -112,6 +115,7 @@ export interface ControlPanelCallbacks {
     preserveOrigin?: boolean;
     referenceMaxMm?: number;
     partRoles?: Record<string, CustomMeshPartRole>;
+    partMaterials?: Record<string, number>;
   }) => void;
   onAddExtraMeshPart?: (file: File, role: CustomMeshPartRole) => void;
   onRemoveExtraMeshPart?: (partId: string) => void;
@@ -318,6 +322,7 @@ export class ControlPanel {
   private validationCardEl!: HTMLDivElement;
   private runStateGuideEl!: HTMLDivElement;
   private quickRpmInputEl!: HTMLInputElement;
+  private quickInitialAngleInputEl!: HTMLInputElement;
   private quickTargetTimeInputEl!: HTMLInputElement;
   private quickGravityInputEl!: HTMLInputElement;
   private quickRotSummaryEl!: HTMLDivElement;
@@ -472,6 +477,12 @@ export class ControlPanel {
   private readonly pairRollingValueEl: HTMLSpanElement;
   private readonly pairCohesionInputEl: HTMLInputElement;
   private readonly pairCohesionValueEl: HTMLSpanElement;
+  private readonly pairRollingStiffnessInputEl: HTMLInputElement;
+  private readonly pairRollingStiffnessValueEl: HTMLSpanElement;
+  private readonly pairRollingDampingInputEl: HTMLInputElement;
+  private readonly pairRollingDampingValueEl: HTMLSpanElement;
+  private readonly wallMaterialsListEl: HTMLDivElement;
+  private wallMaterialsSignature = '';
 
   private readonly bodyEl: HTMLDivElement;
   private params: SimParams;
@@ -617,6 +628,12 @@ export class ControlPanel {
     this.pairRollingValueEl = matrixRefs.rollingValueEl;
     this.pairCohesionInputEl = matrixRefs.cohesionInputEl;
     this.pairCohesionValueEl = matrixRefs.cohesionValueEl;
+    this.pairRollingStiffnessInputEl = matrixRefs.rollingStiffnessInputEl;
+    this.pairRollingStiffnessValueEl = matrixRefs.rollingStiffnessValueEl;
+    this.pairRollingDampingInputEl = matrixRefs.rollingDampingInputEl;
+    this.pairRollingDampingValueEl = matrixRefs.rollingDampingValueEl;
+    this.wallMaterialsListEl = matrixRefs.wallMaterialsListEl;
+    this.renderWallMaterialsList();
 
     const cppResearchSection = this.createCppResearchSection();
     const shortcutsSection = this.createShortcutsGuideSection();
@@ -780,6 +797,13 @@ export class ControlPanel {
     this.rtdLegendMaxEl.textContent = `>= ${this.params.rtdAgeScaleMax.toFixed(1)}s (長期滞留)`;
     this.refreshAllLengthDisplays();
     this.syncInteractionMatrixControls();
+    if (
+      JSON.stringify(this.params.interactionMatrix.wallMaterials ?? []) !==
+        this.wallMaterialsSignature &&
+      !this.wallMaterialsListEl.contains(document.activeElement)
+    ) {
+      this.renderWallMaterialsList();
+    }
     this.syncCppControls();
     this.syncQuickConditionControls();
     this.refreshValidationWarnings();
@@ -1362,7 +1386,65 @@ export class ControlPanel {
         this.callbacks.onCustomMeshConfigChange({ partRoles: nextRoles });
       });
 
-      row.append(nameSpan, roleBtn);
+      // Wall material assignment (materialId = index into wallMaterials)
+      const wallMaterials = this.params.interactionMatrix.wallMaterials ?? [];
+      const currentMaterialId = Math.max(0, Math.round(part.materialId ?? 0));
+      const materialSelect = document.createElement('select');
+      materialSelect.className = 'spawn-num-input mono-num';
+      materialSelect.style.width = '118px';
+      materialSelect.style.flex = 'none';
+      materialSelect.title =
+        '壁材 (materialId): STEP 3「壁材別 物性」の番号をこのパーツへ割り当て';
+      materialSelect.setAttribute('aria-label', `${part.name} の壁材`);
+      if (wallMaterials.length === 0) {
+        const opt = document.createElement('option');
+        opt.value = String(currentMaterialId);
+        opt.textContent =
+          currentMaterialId === 0
+            ? '壁材 #0 (共通)'
+            : `壁材 #${currentMaterialId} (未定義)`;
+        materialSelect.append(opt);
+        if (currentMaterialId > 0) {
+          // Allow fixing an undefined assignment back to the shared wall pair
+          const zeroOpt = document.createElement('option');
+          zeroOpt.value = '0';
+          zeroOpt.textContent = '壁材 #0 (共通)';
+          materialSelect.append(zeroOpt);
+        } else {
+          // No wall materials defined yet: assignment is meaningless
+          materialSelect.disabled = true;
+          materialSelect.title =
+            '壁材 (materialId): STEP 3 で壁材を追加すると割り当てできます';
+        }
+      } else {
+        wallMaterials.forEach((wm, idx) => {
+          const opt = document.createElement('option');
+          opt.value = String(idx);
+          opt.textContent = `#${idx} ${wm.label}`;
+          materialSelect.append(opt);
+        });
+        if (currentMaterialId >= wallMaterials.length) {
+          const opt = document.createElement('option');
+          opt.value = String(currentMaterialId);
+          opt.textContent = `#${currentMaterialId} (未定義)`;
+          materialSelect.append(opt);
+        }
+      }
+      materialSelect.value = String(currentMaterialId);
+      materialSelect.addEventListener('change', () => {
+        const nextMaterials: Record<string, number> = {};
+        for (const q of parts) {
+          nextMaterials[q.id] =
+            q.id === part.id
+              ? Math.max(0, Math.round(Number(materialSelect.value) || 0))
+              : Math.max(0, Math.round(q.materialId ?? 0));
+        }
+        this.callbacks.onCustomMeshConfigChange({
+          partMaterials: nextMaterials,
+        });
+      });
+
+      row.append(nameSpan, materialSelect, roleBtn);
 
       if (part.id.startsWith('extra-')) {
         const delBtn = document.createElement('button');
@@ -1800,7 +1882,8 @@ export class ControlPanel {
     // Multi-Part Rotor / Stator separation section
     const partsSubLabel = document.createElement('div');
     partsSubLabel.className = 'custom-mesh-sublabel';
-    partsSubLabel.textContent = 'パーツ構成 (回転 / 静止分離) · Rotor & Stator Parts';
+    partsSubLabel.textContent =
+      'パーツ構成 (回転 / 静止分離 · 壁材割当) · Rotor & Stator Parts';
 
     const meshPartsListEl = document.createElement('div');
     meshPartsListEl.style.display = 'flex';
@@ -3587,6 +3670,11 @@ export class ControlPanel {
     rollingValueEl: HTMLSpanElement;
     cohesionInputEl: HTMLInputElement;
     cohesionValueEl: HTMLSpanElement;
+    rollingStiffnessInputEl: HTMLInputElement;
+    rollingStiffnessValueEl: HTMLSpanElement;
+    rollingDampingInputEl: HTMLInputElement;
+    rollingDampingValueEl: HTMLSpanElement;
+    wallMaterialsListEl: HTMLDivElement;
   } {
     const section = document.createElement('section');
     section.className = 'panel-section';
@@ -3633,6 +3721,12 @@ export class ControlPanel {
       btn.textContent = opt.label;
       btn.addEventListener('click', () => {
         const nextMatrix = createMaterialPresetMatrix(opt.id);
+        const keptWallMaterials = cloneWallMaterials(
+          this.params.interactionMatrix.wallMaterials
+        );
+        if (keptWallMaterials) {
+          nextMatrix.wallMaterials = keptWallMaterials;
+        }
         this.params = {
           ...this.params,
           restitution: nextMatrix.pairs.aa.restitution,
@@ -3760,9 +3854,92 @@ export class ControlPanel {
     const cohCtrl = makeMatSlider('付着力 c (凝集)', '0.00', '5.00', '0.05', (v) =>
       updatePairField('cohesion', v)
     );
+    const alphaRCtrl = makeMatSlider(
+      'Type C 転がり剛性比 αr',
+      '0.00',
+      '5.00',
+      '0.05',
+      (v) => updatePairField('rollingStiffnessRatio', v)
+    );
+    const etaRCtrl = makeMatSlider(
+      'Type C 転がり減衰比 ηr',
+      '0.00',
+      '1.00',
+      '0.01',
+      (v) => updatePairField('rollingDampingRatio', v)
+    );
 
-    cardEl.append(statusPillEl, eCtrl.rowEl, muSCtrl.rowEl, muRCtrl.rowEl, cohCtrl.rowEl);
-    section.append(headerRow, presetRow, pairGridEl, toggleExtraPairsBtn, extraPairsWrap, cardEl);
+    cardEl.append(
+      statusPillEl,
+      eCtrl.rowEl,
+      muSCtrl.rowEl,
+      muRCtrl.rowEl,
+      alphaRCtrl.rowEl,
+      etaRCtrl.rowEl,
+      cohCtrl.rowEl
+    );
+
+    // Wall-material-specific contact table (wallMaterials)
+    const wallHeaderRow = document.createElement('div');
+    wallHeaderRow.className = 'section-header-row';
+    wallHeaderRow.style.marginTop = '10px';
+    const wallLabel = document.createElement('div');
+    wallLabel.className = 'section-label';
+    wallLabel.textContent = '壁材別 物性 · Wall Materials';
+    const addWallBtn = document.createElement('button');
+    addWallBtn.type = 'button';
+    addWallBtn.className = 'spawn-mini-btn';
+    addWallBtn.textContent = '+ 壁材を追加';
+    addWallBtn.title =
+      '外筒・スクリュー等、部品ごとに摩擦・反発・弾性率を分ける壁材を追加';
+    addWallBtn.addEventListener('click', () => {
+      const materials =
+        cloneWallMaterials(this.params.interactionMatrix.wallMaterials) ?? [];
+      if (materials.length >= 16) {
+        return;
+      }
+      materials.push(
+        createDefaultWallMaterial(
+          materials.length,
+          this.params.interactionMatrix.pairs.aWall,
+          this.cppConfig.wallYoungsModulusPa,
+          this.cppConfig.wallPoissonRatio
+        )
+      );
+      const nextMatrix = cloneInteractionMatrix(this.params.interactionMatrix);
+      nextMatrix.wallMaterials = materials;
+      this.params = { ...this.params, interactionMatrix: nextMatrix };
+      this.renderWallMaterialsList();
+      if (this.currentMeshInfo) {
+        // Enable/refresh materialId dropdowns in STEP 1 part rows
+        this.renderCustomMeshDimensionsAndParts(this.currentMeshInfo);
+      }
+      this.refreshValidationWarnings();
+      this.emitCurrentParams();
+    });
+    wallHeaderRow.append(wallLabel, addWallBtn);
+
+    const wallHelp = document.createElement('p');
+    wallHelp.className = 'field-help-text';
+    wallHelp.textContent =
+      '未設定の場合は上の A–Wall 等の共通壁物性を使います。追加した壁材は STEP 1 のパーツ行で部品ごとに割り当てます (materialId = ここの番号)。';
+
+    const wallMaterialsListEl = document.createElement('div');
+    wallMaterialsListEl.style.display = 'flex';
+    wallMaterialsListEl.style.flexDirection = 'column';
+    wallMaterialsListEl.style.gap = '6px';
+
+    section.append(
+      headerRow,
+      presetRow,
+      pairGridEl,
+      toggleExtraPairsBtn,
+      extraPairsWrap,
+      cardEl,
+      wallHeaderRow,
+      wallHelp,
+      wallMaterialsListEl
+    );
 
     return {
       section,
@@ -3777,7 +3954,143 @@ export class ControlPanel {
       rollingValueEl: muRCtrl.valueEl,
       cohesionInputEl: cohCtrl.inputEl,
       cohesionValueEl: cohCtrl.valueEl,
+      rollingStiffnessInputEl: alphaRCtrl.inputEl,
+      rollingStiffnessValueEl: alphaRCtrl.valueEl,
+      rollingDampingInputEl: etaRCtrl.inputEl,
+      rollingDampingValueEl: etaRCtrl.valueEl,
+      wallMaterialsListEl,
     };
+  }
+
+  private updateWallMaterial(
+    index: number,
+    patch: Partial<WallMaterialConfig>
+  ): void {
+    const materials =
+      cloneWallMaterials(this.params.interactionMatrix.wallMaterials) ?? [];
+    if (!materials[index]) {
+      return;
+    }
+    materials[index] = { ...materials[index], ...patch };
+    const nextMatrix = cloneInteractionMatrix(this.params.interactionMatrix);
+    nextMatrix.wallMaterials = materials;
+    this.params = { ...this.params, interactionMatrix: nextMatrix };
+    this.wallMaterialsSignature = JSON.stringify(materials);
+    if (this.currentMeshInfo) {
+      // Refresh materialId select labels in STEP 1 part rows
+      this.renderCustomMeshDimensionsAndParts(this.currentMeshInfo);
+    }
+    this.refreshValidationWarnings();
+    this.emitCurrentParams();
+  }
+
+  private renderWallMaterialsList(): void {
+    const materials = this.params.interactionMatrix.wallMaterials ?? [];
+    this.wallMaterialsSignature = JSON.stringify(materials);
+    this.wallMaterialsListEl.replaceChildren();
+    if (materials.length === 0) {
+      const empty = document.createElement('p');
+      empty.className = 'field-help-text';
+      empty.textContent = '壁材は未設定です (全壁面で共通物性)。';
+      this.wallMaterialsListEl.append(empty);
+      return;
+    }
+    materials.forEach((wm, index) => {
+      const card = document.createElement('div');
+      card.className = 'type-config-card';
+      card.style.marginTop = '0';
+
+      const topRow = document.createElement('div');
+      topRow.style.display = 'flex';
+      topRow.style.gap = '6px';
+      topRow.style.alignItems = 'center';
+      const idBadge = document.createElement('span');
+      idBadge.className = 'mono-num';
+      idBadge.style.fontSize = '11px';
+      idBadge.style.flex = 'none';
+      idBadge.textContent = `#${index}`;
+      const labelInput = document.createElement('input');
+      labelInput.type = 'text';
+      labelInput.className = 'spawn-num-input';
+      labelInput.style.flex = '1';
+      labelInput.value = wm.label;
+      labelInput.placeholder = '壁材名 (例: アクリル外筒)';
+      labelInput.setAttribute('aria-label', `壁材 #${index} の名前`);
+      labelInput.addEventListener('input', () => {
+        this.updateWallMaterial(index, { label: labelInput.value });
+      });
+      const delBtn = document.createElement('button');
+      delBtn.type = 'button';
+      delBtn.className = 'spawn-mini-btn spawn-mini-btn--delete';
+      delBtn.textContent = '×';
+      delBtn.title = 'この壁材を削除 (以降の番号が繰り上がります)';
+      delBtn.addEventListener('click', () => {
+        const next =
+          cloneWallMaterials(this.params.interactionMatrix.wallMaterials) ??
+          [];
+        next.splice(index, 1);
+        const nextMatrix = cloneInteractionMatrix(
+          this.params.interactionMatrix
+        );
+        if (next.length > 0) {
+          nextMatrix.wallMaterials = next;
+        } else {
+          delete nextMatrix.wallMaterials;
+        }
+        this.params = { ...this.params, interactionMatrix: nextMatrix };
+        this.renderWallMaterialsList();
+        this.refreshValidationWarnings();
+        this.emitCurrentParams();
+        // Remap part materialId assignments: deleted k -> 0, id > k -> id - 1
+        const parts = this.currentMeshInfo?.parts ?? [];
+        if (parts.length > 0) {
+          const nextMaterials: Record<string, number> = {};
+          for (const part of parts) {
+            const id = Math.max(0, Math.round(part.materialId ?? 0));
+            nextMaterials[part.id] =
+              id === index ? 0 : id > index ? id - 1 : id;
+          }
+          this.callbacks.onCustomMeshConfigChange({
+            partMaterials: nextMaterials,
+          });
+        }
+      });
+      topRow.append(idBadge, labelInput, delBtn);
+
+      const grid = document.createElement('div');
+      grid.className = 'spawn-fields-grid';
+      // Compact one-card-per-material layout (name + mu_s/mu_r/e/E/nu + Type C ratios)
+      grid.style.gridTemplateColumns = 'repeat(4, minmax(0, 1fr))';
+      const numField = (
+        label: string,
+        value: number,
+        opts: { min: number; max: number; step: number; decimals?: number },
+        apply: (v: number) => Partial<WallMaterialConfig>
+      ): HTMLLabelElement =>
+        createSpawnNumField(label, value, opts, (v) => {
+          this.updateWallMaterial(index, apply(v));
+        }).wrapEl;
+      grid.append(
+        numField('滑り摩擦 μs', wm.slidingFriction, { min: 0, max: 2, step: 0.01 }, (v) => ({ slidingFriction: v })),
+        numField('反発係数 e', wm.restitution, { min: 0.05, max: 0.98, step: 0.01 }, (v) => ({ restitution: v })),
+        numField('転がり摩擦 μr', wm.rollingFriction, { min: 0, max: 1, step: 0.01 }, (v) => ({ rollingFriction: v })),
+        numField('転がり剛性比 αr', wm.rollingStiffnessRatio, { min: 0, max: 10, step: 0.05 }, (v) => ({ rollingStiffnessRatio: v })),
+        numField('転がり減衰比 ηr', wm.rollingDampingRatio, { min: 0, max: 2, step: 0.01 }, (v) => ({ rollingDampingRatio: v })),
+        numField('付着力 c', wm.cohesion, { min: 0, max: 10, step: 0.05 }, (v) => ({ cohesion: v })),
+        numField('ヤング率 E [MPa]', wm.youngsModulusPa / 1e6, { min: 1, max: 250000, step: 10, decimals: 1 }, (v) => ({ youngsModulusPa: Math.max(1e6, v * 1e6) })),
+        numField('ポアソン比 ν', wm.poissonRatio, { min: 0.05, max: 0.49, step: 0.01 }, (v) => ({ poissonRatio: v }))
+      );
+
+      card.append(topRow, grid);
+      if (wm.pairs && Object.keys(wm.pairs).length > 0) {
+        const note = document.createElement('p');
+        note.className = 'field-help-text';
+        note.textContent =
+          '粒子種別 pairs (aWall/bWall/cWall) が保存されています。上の値は共通ベースで、種別上書きは保持されます。';
+        card.append(note);
+      }
+      this.wallMaterialsListEl.append(card);
+    });
   }
 
   private syncInteractionMatrixControls(): void {
@@ -3811,6 +4124,16 @@ export class ControlPanel {
 
     this.pairCohesionInputEl.value = activePair.cohesion.toFixed(2);
     this.pairCohesionValueEl.textContent = activePair.cohesion.toFixed(2);
+
+    this.pairRollingStiffnessInputEl.value =
+      activePair.rollingStiffnessRatio.toFixed(2);
+    this.pairRollingStiffnessValueEl.textContent =
+      activePair.rollingStiffnessRatio.toFixed(2);
+
+    this.pairRollingDampingInputEl.value =
+      activePair.rollingDampingRatio.toFixed(2);
+    this.pairRollingDampingValueEl.textContent =
+      activePair.rollingDampingRatio.toFixed(2);
   }
 
   private createSegmentedSection<T extends string>(
@@ -4465,7 +4788,8 @@ export class ControlPanel {
 
     const desc = document.createElement('p');
     desc.className = 'field-help-text';
-    desc.textContent = '研究で最も頻繁に変更する回転数・重力・解析時間をここで一括設定できます。';
+    desc.textContent =
+      '研究で最も頻繁に変更する回転数・重力・解析時間・開始角をここで一括設定できます。';
 
     const grid = document.createElement('div');
     grid.className = 'spawn-fields-grid sweep-fields-grid';
@@ -4521,7 +4845,34 @@ export class ControlPanel {
       this.emitCurrentParams();
     });
 
-    grid.append(rpmField.wrapEl, timeField.wrapEl, gravField.wrapEl, gravPresetBtn);
+    const initialAngleField = createSpawnNumField(
+      '開始角 θ0 [deg]',
+      this.params.initialRotationAngleDeg ?? 0,
+      {
+        min: -360,
+        max: 360,
+        step: 1,
+        decimals: 1,
+        title:
+          '回転メッシュ/ドラムの初期回転角 initialRotationAngleDeg (0 = 基準姿勢)',
+      },
+      (deg) => {
+        this.params = {
+          ...this.params,
+          initialRotationAngleDeg: Math.max(-360, Math.min(360, deg)),
+        };
+        this.emitCurrentParams();
+      }
+    );
+    this.quickInitialAngleInputEl = initialAngleField.inputEl;
+
+    grid.append(
+      rpmField.wrapEl,
+      timeField.wrapEl,
+      gravField.wrapEl,
+      gravPresetBtn,
+      initialAngleField.wrapEl
+    );
 
     const rotSummary = document.createElement('div');
     rotSummary.className = 'field-help-text mono-num';
@@ -4551,6 +4902,14 @@ export class ControlPanel {
     }
     if (this.quickGravityInputEl && document.activeElement !== this.quickGravityInputEl) {
       this.quickGravityInputEl.value = Number(this.params.gravity.toFixed(2)).toString();
+    }
+    if (
+      this.quickInitialAngleInputEl &&
+      document.activeElement !== this.quickInitialAngleInputEl
+    ) {
+      this.quickInitialAngleInputEl.value = Number(
+        (this.params.initialRotationAngleDeg ?? 0).toFixed(1)
+      ).toString();
     }
     if (this.quickRotSummaryEl) {
       const absRpm = Math.abs(rpm);
@@ -4614,6 +4973,19 @@ export class ControlPanel {
     }
     if (this.params.presetId === 'custom-3mf' && !this.currentMeshInfo) {
       warnings.push('CAD モデルが未読込です。STEP 1 で .stl または .3mf ファイルを読み込んでください。');
+    }
+    const wallMaterialCount =
+      this.params.interactionMatrix.wallMaterials?.length ?? 0;
+    const undefinedMaterialParts = (this.currentMeshInfo?.parts ?? []).filter(
+      (part) => (part.materialId ?? 0) >= Math.max(1, wallMaterialCount) &&
+        (part.materialId ?? 0) > 0
+    );
+    if (undefinedMaterialParts.length > 0) {
+      warnings.push(
+        `壁材が未定義のパーツがあります (${undefinedMaterialParts
+          .map((part) => `${part.name}: #${part.materialId ?? 0}`)
+          .join(', ')})。STEP 3 で壁材を追加するか、STEP 1 で割り当て直してください。`
+      );
     }
     const omega =
       this.params.presetId === 'custom-3mf' ? this.params.meshMotionSpeed : this.params.drumSpeed;

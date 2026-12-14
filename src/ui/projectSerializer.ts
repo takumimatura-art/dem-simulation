@@ -6,6 +6,8 @@ import {
   ColormapId,
   CustomMeshConfig,
   DEFAULT_CPP_CONFIG,
+  DEFAULT_ROLLING_DAMPING_RATIO,
+  DEFAULT_ROLLING_STIFFNESS_RATIO,
   DEFAULT_SIM_PARAMS,
   ExtraCustomMeshPart,
   InteractionMatrixConfig,
@@ -31,6 +33,7 @@ import {
   SpawnOrderMode,
   SpawnPoint3D,
   Vec3,
+  WallMaterialConfig,
   ZoneRole,
   ZONE_PALETTE_HEX,
   cloneInteractionMatrix,
@@ -254,14 +257,28 @@ export function serializeProject(input: SerializeProjectInput): string {
         ...(input.customMesh.partRoles
           ? { partRoles: { ...input.customMesh.partRoles } }
           : {}),
+        ...(input.customMesh.partMaterials &&
+        Object.keys(input.customMesh.partMaterials).length > 0
+          ? { partMaterials: { ...input.customMesh.partMaterials } }
+          : {}),
+        ...(input.customMesh.materialId !== undefined
+          ? { materialId: Math.max(0, Math.round(input.customMesh.materialId)) }
+          : {}),
         ...(input.customMesh.extraParts && input.customMesh.extraParts.length > 0
           ? {
-              extraParts: input.customMesh.extraParts.map((ep) => ({
-                id: ep.id,
-                name: ep.name,
-                role: ep.role,
-                dataBase64: arrayBufferToBase64(ep.rawBuffer),
-              })),
+              extraParts: input.customMesh.extraParts.map((ep) => {
+                const materialId =
+                  input.customMesh?.partMaterials?.[ep.id] ?? ep.materialId;
+                return {
+                  id: ep.id,
+                  name: ep.name,
+                  role: ep.role,
+                  dataBase64: arrayBufferToBase64(ep.rawBuffer),
+                  ...(materialId !== undefined
+                    ? { materialId: Math.max(0, Math.round(materialId)) }
+                    : {}),
+                };
+              }),
             }
           : {}),
       }
@@ -275,7 +292,16 @@ export function serializeProject(input: SerializeProjectInput): string {
       ...input.params,
       particleTypes: cloneParticleTypes(input.params.particleTypes),
       interactionMatrix: cloneInteractionMatrix(input.params.interactionMatrix),
-      ...(input.params.cpp ? { cpp: { ...input.params.cpp } } : {}),
+      ...(input.params.cpp
+        ? {
+            cpp: {
+              ...input.params.cpp,
+              ...(input.params.initialRotationAngleDeg !== undefined
+                ? { initialRotationAngleDeg: input.params.initialRotationAngleDeg }
+                : {}),
+            },
+          }
+        : {}),
     },
     colorMode: input.colorMode,
     spawnPoints: cleanSpawnPoints,
@@ -425,6 +451,20 @@ function sanitizePairInteraction(
       0.0,
       Math.min(1.0, readFinite(raw.rollingFriction, fallback.rollingFriction))
     ),
+    rollingStiffnessRatio: Math.max(
+      0.0,
+      Math.min(
+        10.0,
+        readFinite(raw.rollingStiffnessRatio, fallback.rollingStiffnessRatio)
+      )
+    ),
+    rollingDampingRatio: Math.max(
+      0.0,
+      Math.min(
+        2.0,
+        readFinite(raw.rollingDampingRatio, fallback.rollingDampingRatio)
+      )
+    ),
     cohesion: Math.max(
       0.0,
       Math.min(10.0, readFinite(raw.cohesion, fallback.cohesion))
@@ -432,20 +472,89 @@ function sanitizePairInteraction(
   };
 }
 
+const MAX_WALL_MATERIALS = 16;
+
+function sanitizeWallMaterials(
+  rawList: unknown,
+  fallbackPair: PairInteraction,
+  wallYoungsModulusPa: number,
+  wallPoissonRatio: number
+): WallMaterialConfig[] | undefined {
+  if (!Array.isArray(rawList) || rawList.length === 0) {
+    return undefined;
+  }
+  const out: WallMaterialConfig[] = [];
+  for (let i = 0; i < Math.min(rawList.length, MAX_WALL_MATERIALS); i++) {
+    const item = rawList[i];
+    if (!isRecord(item)) {
+      continue;
+    }
+    const base = sanitizePairInteraction(item, fallbackPair);
+    const rawPairs = isRecord(item.pairs) ? item.pairs : null;
+    const pairs: NonNullable<WallMaterialConfig['pairs']> = {};
+    if (rawPairs) {
+      for (const key of ['aWall', 'bWall', 'cWall'] as const) {
+        if (isRecord(rawPairs[key])) {
+          // project_loader.py merges the per-type entry over the flat base fields
+          pairs[key] = sanitizePairInteraction(
+            { ...item, ...(rawPairs[key] as Record<string, unknown>) },
+            base
+          );
+        }
+      }
+    }
+    out.push({
+      label:
+        typeof item.label === 'string' && item.label.trim().length > 0
+          ? item.label
+          : `Wall Material #${out.length}`,
+      youngsModulusPa: Math.max(
+        1e3,
+        Math.min(1e12, readFinite(item.youngsModulusPa, wallYoungsModulusPa))
+      ),
+      poissonRatio: Math.min(
+        0.49,
+        Math.max(0.05, readFinite(item.poissonRatio, wallPoissonRatio))
+      ),
+      ...base,
+      ...(Object.keys(pairs).length > 0 ? { pairs } : {}),
+    });
+  }
+  return out.length > 0 ? out : undefined;
+}
+
 function sanitizeInteractionMatrix(
   rawMatrix: unknown,
   legacyRestitution: number,
-  legacyFriction: number
+  legacyFriction: number,
+  globalRollingStiffnessRatio = DEFAULT_ROLLING_STIFFNESS_RATIO,
+  globalRollingDampingRatio = DEFAULT_ROLLING_DAMPING_RATIO,
+  rawWallMaterialsFallback?: unknown,
+  wallYoungsModulusPa = DEFAULT_CPP_CONFIG.wallYoungsModulusPa,
+  wallPoissonRatio = DEFAULT_CPP_CONFIG.wallPoissonRatio
 ): InteractionMatrixConfig {
   const fallbackMatrix = createUniformInteractionMatrix(
     Math.max(0.05, Math.min(0.98, legacyRestitution)),
     Math.max(0.0, Math.min(2.0, legacyFriction)),
     0.0,
     0.0,
-    true
+    true,
+    Math.max(0.0, Math.min(10.0, globalRollingStiffnessRatio)),
+    Math.max(0.0, Math.min(2.0, globalRollingDampingRatio))
+  );
+  const wallMaterials = sanitizeWallMaterials(
+    isRecord(rawMatrix) && rawMatrix.wallMaterials !== undefined
+      ? rawMatrix.wallMaterials
+      : rawWallMaterialsFallback,
+    fallbackMatrix.pairs.aWall,
+    wallYoungsModulusPa,
+    wallPoissonRatio
   );
   if (!isRecord(rawMatrix) || !isRecord(rawMatrix.pairs)) {
-    return fallbackMatrix;
+    return {
+      ...fallbackMatrix,
+      ...(wallMaterials ? { wallMaterials } : {}),
+    };
   }
 
   const out = cloneInteractionMatrix(fallbackMatrix);
@@ -456,6 +565,9 @@ function sanitizeInteractionMatrix(
       rawMatrix.pairs[key],
       fallbackMatrix.pairs[key]
     );
+  }
+  if (wallMaterials) {
+    out.wallMaterials = wallMaterials;
   }
   return out;
 }
@@ -500,11 +612,57 @@ function sanitizeParams(rawParams: unknown): SimParams {
     rawParams.particleTypes,
     base.typeBRatio
   );
+  // New keys (wallMaterials / Type C rolling ratios / initial angle) may live
+  // under params.* or params.cpp.* in hand-written projects; project_loader.py
+  // reads both, so lift them into the canonical params locations here.
+  const rawCpp = isRecord(rawParams.cpp) ? rawParams.cpp : null;
+  const globalRollingStiffnessRatio = readFinite(
+    rawParams.rollingStiffnessRatio,
+    readFinite(
+      rawCpp?.rollingStiffnessRatio,
+      DEFAULT_ROLLING_STIFFNESS_RATIO
+    )
+  );
+  const globalRollingDampingRatio = readFinite(
+    rawParams.rollingDampingRatio,
+    readFinite(rawCpp?.rollingDampingRatio, DEFAULT_ROLLING_DAMPING_RATIO)
+  );
   base.interactionMatrix = sanitizeInteractionMatrix(
     rawParams.interactionMatrix,
     base.restitution,
-    base.friction
+    base.friction,
+    globalRollingStiffnessRatio,
+    globalRollingDampingRatio,
+    rawCpp?.wallMaterials,
+    Math.max(
+      1e3,
+      readFinite(
+        rawCpp?.wallYoungsModulusPa,
+        DEFAULT_CPP_CONFIG.wallYoungsModulusPa
+      )
+    ),
+    Math.min(
+      0.49,
+      Math.max(
+        0.05,
+        readFinite(rawCpp?.wallPoissonRatio, DEFAULT_CPP_CONFIG.wallPoissonRatio)
+      )
+    )
   );
+  const rawInitialAngle =
+    typeof rawCpp?.initialRotationAngleDeg === 'number' &&
+    Number.isFinite(rawCpp.initialRotationAngleDeg)
+      ? rawCpp.initialRotationAngleDeg
+      : typeof rawParams.initialRotationAngleDeg === 'number' &&
+          Number.isFinite(rawParams.initialRotationAngleDeg)
+        ? rawParams.initialRotationAngleDeg
+        : undefined;
+  if (rawInitialAngle !== undefined) {
+    base.initialRotationAngleDeg = Math.max(
+      -3600,
+      Math.min(3600, rawInitialAngle)
+    );
+  }
   if (
     rawParams.lengthUnit === 'm' ||
     rawParams.lengthUnit === 'cm' ||
@@ -560,6 +718,9 @@ function sanitizeParams(rawParams: unknown): SimParams {
           : -1,
       batchTargetMassKg: Math.max(0, readFinite(c.batchTargetMassKg, DEFAULT_CPP_CONFIG.batchTargetMassKg ?? 0)),
       batchTargetZone: c.batchTargetZone === 'left-chamber' ? 'left-chamber' : 'right-chamber',
+      ...(base.initialRotationAngleDeg !== undefined
+        ? { initialRotationAngleDeg: base.initialRotationAngleDeg }
+        : {}),
       settling: isRecord(c.settling)
         ? {
             enabled: c.settling.enabled !== undefined ? Boolean(c.settling.enabled) : true,
@@ -776,11 +937,30 @@ function parseSavedCustomMesh(
     }
   }
 
+  let partMaterials: Record<string, number> | undefined;
+  if (isRecord(rawMesh.partMaterials)) {
+    partMaterials = {};
+    for (const [k, v] of Object.entries(rawMesh.partMaterials)) {
+      if (typeof v === 'number' && Number.isFinite(v)) {
+        partMaterials[k] = Math.max(0, Math.min(999, Math.round(v)));
+      }
+    }
+    if (Object.keys(partMaterials).length === 0) {
+      partMaterials = undefined;
+    }
+  }
+  const materialId =
+    typeof rawMesh.materialId === 'number' &&
+    Number.isFinite(rawMesh.materialId)
+      ? Math.max(0, Math.min(999, Math.round(rawMesh.materialId)))
+      : undefined;
+
   const extraParts: {
     id: string;
     name: string;
     dataBase64: string;
     role: 'rotating' | 'stationary';
+    materialId?: number;
   }[] = [];
   if (Array.isArray(rawMesh.extraParts)) {
     for (let i = 0; i < rawMesh.extraParts.length; i++) {
@@ -801,6 +981,15 @@ function parseSavedCustomMesh(
               : `Extra Part #${i + 1}`,
           dataBase64: ep.dataBase64,
           role: ep.role === 'rotating' ? 'rotating' : 'stationary',
+          ...(typeof ep.materialId === 'number' &&
+          Number.isFinite(ep.materialId)
+            ? {
+                materialId: Math.max(
+                  0,
+                  Math.min(999, Math.round(ep.materialId))
+                ),
+              }
+            : {}),
         });
       }
     }
@@ -819,6 +1008,8 @@ function parseSavedCustomMesh(
       ...(preserveOrigin !== undefined ? { preserveOrigin } : {}),
       ...(referenceMaxMm !== undefined ? { referenceMaxMm } : {}),
       ...(partRoles ? { partRoles } : {}),
+      ...(partMaterials ? { partMaterials } : {}),
+      ...(materialId !== undefined ? { materialId } : {}),
       ...(extraParts.length > 0 ? { extraParts } : {}),
     },
     customMeshBuffer: buffer,
@@ -945,6 +1136,9 @@ export function parseProjectJson(jsonText: string): {
           name: ep.name,
           rawBuffer: epBuf,
           role: ep.role,
+          ...(ep.materialId !== undefined
+            ? { materialId: ep.materialId }
+            : {}),
         });
       }
     }

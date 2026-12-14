@@ -59,6 +59,8 @@ export function buildCppProjectPayload(input: {
     addFloor: boolean;
     spawnerLocation: 'above' | 'center';
     rawBuffer: ArrayBuffer;
+    partMaterials?: Record<string, number>;
+    materialId?: number;
   } | null;
 }): Record<string, unknown> {
   const cpp = input.cppConfig ?? DEFAULT_CPP_CONFIG;
@@ -83,9 +85,14 @@ export function buildCppProjectPayload(input: {
   });
 
   // Collect triangular mesh parts directly from active preset boundaries so C++ matches GUI scale/origin identically
-  let meshParts: { name: string; isStationary: boolean; vertices: number[] }[] | undefined;
+  let meshParts:
+    | { name: string; isStationary: boolean; materialId: number; vertices: number[] }[]
+    | undefined;
   if (input.params.presetId === 'custom-3mf') {
-    const partsMap = new Map<string, { name: string; isStationary: boolean; vertices: number[] }>();
+    const partsMap = new Map<
+      string,
+      { name: string; isStationary: boolean; materialId: number; vertices: number[] }
+    >();
     for (const b of input.preset.boundaries) {
       if (b.kind === 'mesh') {
         const mb = b as MeshWall3D;
@@ -95,6 +102,7 @@ export function buildCppProjectPayload(input: {
         partsMap.set(key, {
           name: mb.name || key,
           isStationary: Boolean(mb.isStationary),
+          materialId: Math.max(0, Math.round(mb.materialId ?? 0)),
           vertices: arr,
         });
       }
@@ -113,6 +121,12 @@ export function buildCppProjectPayload(input: {
       addFloor: input.customMeshSaved.addFloor,
       spawnerLocation: input.customMeshSaved.spawnerLocation,
       dataBase64: arrayBufferToBase64(input.customMeshSaved.rawBuffer),
+      ...(input.customMeshSaved.partMaterials
+        ? { partMaterials: { ...input.customMeshSaved.partMaterials } }
+        : {}),
+      ...(input.customMeshSaved.materialId !== undefined
+        ? { materialId: input.customMeshSaved.materialId }
+        : {}),
     };
   } else if (input.customMeshSaved) {
     customMesh = {
@@ -188,6 +202,10 @@ export function buildCppProjectPayload(input: {
 
   const effectiveCpp = {
     ...cpp,
+    // project_loader.py checks cpp.initialRotationAngleDeg before params.*
+    ...(input.params.initialRotationAngleDeg !== undefined
+      ? { initialRotationAngleDeg: input.params.initialRotationAngleDeg }
+      : {}),
     settling: isBatchSettle
       ? {
           enabled: cpp.settling?.enabled ?? true,
