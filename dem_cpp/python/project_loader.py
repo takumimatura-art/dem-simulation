@@ -106,8 +106,11 @@ def _parse_3mf_bytes_raw(
     z_up_to_y_up: bool,
     part_roles: Dict[str, str],
     default_role: str = "rotating",
-) -> List[Tuple[str, bool, List[float]]]:
-    chunks: List[Tuple[str, bool, List[float]]] = []
+    part_materials: Optional[Dict[str, int]] = None,
+    default_material_id: int = 0,
+) -> List[Tuple[str, bool, int, List[float]]]:
+    chunks: List[Tuple[str, bool, int, List[float]]] = []
+    pm = part_materials or {}
     with zipfile.ZipFile(io.BytesIO(raw)) as zf:
         model_files = [n for n in zf.namelist() if n.lower().endswith(".model")]
         if not model_files:
@@ -151,18 +154,23 @@ def _parse_3mf_bytes_raw(
                 or part_roles.get(f"component-{idx + 1}")
                 or default_role
             )
-            chunks.append((obj_name, role == "stationary", verts))
+            mat_id = default_material_id
+            for mk in (f"obj-{obj_id}", obj_id, obj_name, f"component-{idx + 1}"):
+                if mk in pm:
+                    mat_id = int(pm[mk])
+                    break
+            chunks.append((obj_name, role == "stationary", mat_id, verts))
     return chunks
 
 
-def _compute_raw_bounds(chunks: List[Tuple[str, bool, List[float]]]) -> Tuple[float, float, float, float, float, float]:
+def _compute_raw_bounds(chunks: List[Tuple[str, bool, int, List[float]]]) -> Tuple[float, float, float, float, float, float]:
     min_x = float("inf")
     max_x = float("-inf")
     min_y = float("inf")
     max_y = float("-inf")
     min_z = float("inf")
     max_z = float("-inf")
-    for _, _, verts in chunks:
+    for _, _, _, verts in chunks:
         for i in range(0, len(verts), 3):
             x, y, z = verts[i], verts[i + 1], verts[i + 2]
             if x < min_x:
@@ -210,26 +218,37 @@ def _decode_custom_mesh_parts(
     target_max_span = float(cm.get("targetMaxSpan", 7.2))
     preserve_origin = bool(cm.get("preserveOrigin", False))
     part_roles = cm.get("partRoles", {}) or {}
+    part_materials = cm.get("partMaterials", {}) or {}
+    default_primary_mat = int(cm.get("materialId", cm.get("material_id", 0)))
 
     raw = base64.b64decode(cm["dataBase64"])
     name = str(cm.get("name", "custom.stl"))
 
-    primary_chunks: List[Tuple[str, bool, List[float]]] = []
+    primary_chunks: List[Tuple[str, bool, int, List[float]]] = []
     if name.lower().endswith(".stl"):
         role = part_roles.get("component-1") or part_roles.get("primary") or "rotating"
-        primary_chunks.append((name, role == "stationary", _parse_stl_bytes_raw(raw, z_up)))
+        mat_id = int(
+            part_materials.get(
+                "component-1",
+                part_materials.get("primary", part_materials.get(name, default_primary_mat)),
+            )
+        )
+        primary_chunks.append((name, role == "stationary", mat_id, _parse_stl_bytes_raw(raw, z_up)))
     else:
-        primary_chunks.extend(_parse_3mf_bytes_raw(raw, name, z_up, part_roles, "rotating"))
+        primary_chunks.extend(
+            _parse_3mf_bytes_raw(raw, name, z_up, part_roles, "rotating", part_materials, default_primary_mat)
+        )
 
-    extra_chunks: List[Tuple[str, bool, List[float]]] = []
+    extra_chunks: List[Tuple[str, bool, int, List[float]]] = []
     for extra in cm.get("extraParts", []):
         ex_raw = base64.b64decode(extra["dataBase64"])
         ex_name = str(extra.get("name", "extra.stl"))
         ex_role = str(extra.get("role", "stationary"))
+        ex_mat = int(extra.get("materialId", extra.get("material_id", part_materials.get(ex_name, 0))))
         if ex_name.lower().endswith(".stl"):
-            extra_chunks.append((ex_name, ex_role == "stationary", _parse_stl_bytes_raw(ex_raw, z_up)))
+            extra_chunks.append((ex_name, ex_role == "stationary", ex_mat, _parse_stl_bytes_raw(ex_raw, z_up)))
         else:
-            extra_chunks.extend(_parse_3mf_bytes_raw(ex_raw, ex_name, z_up, {}, ex_role))
+            extra_chunks.extend(_parse_3mf_bytes_raw(ex_raw, ex_name, z_up, {}, ex_role, part_materials, ex_mat))
 
     all_chunks = primary_chunks + extra_chunks
     if not all_chunks:
@@ -250,7 +269,7 @@ def _decode_custom_mesh_parts(
     uniform_scale = _resolve_unit_scale_factor(scale_mode, unit_conv, max_dim, target_max_span, user_scale)
 
     parts: List[dem_sim.MeshPart3D] = []
-    for p_name, is_stat, verts in all_chunks:
+    for p_name, is_stat, mat_id, verts in all_chunks:
         scaled = [0.0] * len(verts)
         for i in range(0, len(verts), 3):
             scaled[i] = (verts[i] - cx) * uniform_scale
@@ -259,6 +278,7 @@ def _decode_custom_mesh_parts(
         mp = dem_sim.MeshPart3D()
         mp.name = p_name
         mp.is_stationary = is_stat
+        mp.material_id = int(mat_id)
         mp.vertices = scaled
         parts.append(mp)
 
@@ -272,6 +292,7 @@ def _parse_inline_mesh_parts(raw_parts: List[dict]) -> Tuple[List[dem_sim.MeshPa
         mp = dem_sim.MeshPart3D()
         mp.name = str(rp.get("name", f"part-{idx + 1}"))
         mp.is_stationary = bool(rp.get("isStationary", rp.get("role") == "stationary"))
+        mp.material_id = int(rp.get("materialId", rp.get("material_id", 0)))
         mp.vertices = [float(v) for v in rp.get("vertices", [])]
         if mp.vertices:
             parts.append(mp)
@@ -318,6 +339,14 @@ def build_preset_and_params_from_dict(
     )
     params.mesh_motion_speed = float(raw_p.get("meshMotionSpeed", 0.0))
     params.mesh_vibration_amp = float(raw_p.get("meshVibrationAmp", 0.0))
+    init_angle = cpp_p.get(
+        "initialRotationAngleDeg",
+        cpp_p.get(
+            "initial_rotation_angle_deg",
+            raw_p.get("initialRotationAngleDeg", raw_p.get("initial_rotation_angle_deg", 0.0)),
+        ),
+    )
+    params.initial_rotation_angle_deg = float(init_angle)
 
     # C++ engine numerical / physics configuration
     contact_str = str(cpp_p.get("contactModel", raw_p.get("contactModel", "hertz-mindlin"))).lower()
@@ -418,33 +447,127 @@ def build_preset_and_params_from_dict(
         im.wall_poisson_ratio = float(cpp_p["wallPoissonRatio"])
     raw_im = raw_p.get("interactionMatrix", {}) or {}
     raw_pairs = raw_im.get("pairs", {}) or {}
-    if raw_pairs:
-        def to_pair(d: dict) -> dem_sim.PairInteraction:
-            pi = dem_sim.PairInteraction()
-            pi.restitution = float(d.get("restitution", raw_p.get("restitution", 0.35)))
-            pi.sliding_friction = float(d.get("slidingFriction", raw_p.get("friction", 0.45)))
-            pi.rolling_friction = float(d.get("rollingFriction", 0.02))
-            pi.cohesion = float(d.get("cohesion", 0.0))
-            return pi
 
-        key_grid = [
-            ["aa", "ab", "ac"],
-            ["ab", "bb", "bc"],
-            ["ac", "bc", "cc"],
-        ]
+    global_restitution = float(raw_p.get("restitution", 0.35))
+    global_sliding = float(raw_p.get("friction", raw_p.get("slidingFriction", 0.55)))
+    global_rolling = float(raw_p.get("rollingFriction", cpp_p.get("rollingFriction", 0.10)))
+    global_alpha_r = float(
+        raw_p.get(
+            "rollingStiffnessRatio",
+            cpp_p.get("rollingStiffnessRatio", cpp_p.get("rolling_stiffness_ratio", 1.0)),
+        )
+    )
+    global_eta_r = float(
+        raw_p.get(
+            "rollingDampingRatio",
+            cpp_p.get("rollingDampingRatio", cpp_p.get("rolling_damping_ratio", 0.3)),
+        )
+    )
+    global_cohesion = float(raw_p.get("cohesion", 0.0))
+
+    def to_pair(d: dict, default_rolling: float = 0.02) -> dem_sim.PairInteraction:
+        pi = dem_sim.PairInteraction()
+        pi.restitution = float(d.get("restitution", global_restitution))
+        pi.sliding_friction = float(
+            d.get("slidingFriction", d.get("sliding_friction", global_sliding))
+        )
+        pi.rolling_friction = float(
+            d.get("rollingFriction", d.get("rolling_friction", default_rolling))
+        )
+        pi.rolling_stiffness_ratio = float(
+            d.get(
+                "rollingStiffnessRatio",
+                d.get("rolling_stiffness_ratio", global_alpha_r),
+            )
+        )
+        pi.rolling_damping_ratio = float(
+            d.get(
+                "rollingDampingRatio",
+                d.get("rolling_damping_ratio", global_eta_r),
+            )
+        )
+        pi.cohesion = float(d.get("cohesion", global_cohesion))
+        return pi
+
+    has_global_contact_overrides = any(
+        k in raw_p
+        for k in (
+            "friction",
+            "slidingFriction",
+            "restitution",
+            "rollingFriction",
+            "rollingStiffnessRatio",
+            "rollingDampingRatio",
+            "cohesion",
+        )
+    ) or any(
+        k in cpp_p
+        for k in (
+            "rollingFriction",
+            "rollingStiffnessRatio",
+            "rolling_stiffness_ratio",
+            "rollingDampingRatio",
+            "rolling_damping_ratio",
+        )
+    )
+
+    fallback_pair = to_pair({}, default_rolling=global_rolling)
+    key_grid = [
+        ["aa", "ab", "ac"],
+        ["ab", "bb", "bc"],
+        ["ac", "bc", "cc"],
+    ]
+    if raw_pairs:
         p_list = list(im.particle_pairs)
         for ti in range(3):
             for tj in range(3):
                 k = key_grid[ti][tj]
                 if k in raw_pairs:
                     p_list[ti * 3 + tj] = to_pair(raw_pairs[k])
+                elif has_global_contact_overrides:
+                    p_list[ti * 3 + tj] = fallback_pair
         im.particle_pairs = p_list
 
         w_list = list(im.wall_pairs)
         for ti, wk in enumerate(("aWall", "bWall", "cWall")):
             if wk in raw_pairs:
                 w_list[ti] = to_pair(raw_pairs[wk])
+            elif has_global_contact_overrides:
+                w_list[ti] = fallback_pair
         im.wall_pairs = w_list
+    elif has_global_contact_overrides:
+        warnings.warn(
+            "interactionMatrix.pairs is omitted; applying top-level params.friction / restitution "
+            "(and rolling parameters) as fallback to all particle and wall pairs.",
+            stacklevel=2,
+        )
+        im.particle_pairs = [fallback_pair for _ in range(9)]
+        im.wall_pairs = [fallback_pair for _ in range(3)]
+
+    raw_wall_mats = raw_im.get("wallMaterials") or cpp_p.get("wallMaterials") or []
+    if raw_wall_mats:
+        wm_list: List[dem_sim.WallMaterialConfig] = []
+        for idx, rwm in enumerate(raw_wall_mats):
+            wm = dem_sim.WallMaterialConfig()
+            wm.label = str(rwm.get("label", f"Wall Material #{idx}"))
+            wm.youngs_modulus = float(
+                rwm.get("youngsModulusPa", rwm.get("youngs_modulus", im.wall_youngs_modulus))
+            )
+            wm.poisson_ratio = float(
+                rwm.get("poissonRatio", rwm.get("poisson_ratio", im.wall_poisson_ratio))
+            )
+            wm_pairs_raw = rwm.get("pairs", {}) or {}
+            base_wm_pair = to_pair(rwm, default_rolling=global_rolling)
+            p_arr = [base_wm_pair, base_wm_pair, base_wm_pair]
+            for ti, wk in enumerate(("aWall", "bWall", "cWall")):
+                if wk in wm_pairs_raw:
+                    merged = dict(rwm)
+                    merged.update(wm_pairs_raw[wk])
+                    p_arr[ti] = to_pair(merged, default_rolling=global_rolling)
+            wm.particle_pairs = p_arr
+            wm_list.append(wm)
+        im.wall_materials = wm_list
+
     params.interaction_matrix = im
 
     # Preset & custom mesh (inline Web-parsed triangles OR saved customMesh STL/3MF OR Web presetGeometry)

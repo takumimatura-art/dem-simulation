@@ -126,13 +126,23 @@ struct PairInteraction {
   double cohesion = 0.0;             // [N/m] normalized cohesive pull-off F_coh = cohesion * R*
 };
 
+struct WallMaterialConfig {
+  std::string label = "Wall Material";
+  // Particle-wall pairs for this wall material: [particle_type 0..2]
+  std::array<PairInteraction, PARTICLE_TYPE_COUNT> particle_pairs{};
+  double youngs_modulus = 2.0e9; // [Pa] e.g. Acrylic ~ 2–3 GPa, PLA ~ 3 GPa, Steel ~ 200 GPa
+  double poisson_ratio = 0.35;   // [-]
+};
+
 struct InteractionMatrixConfig {
   // 3x3 particle pairs: [ti * 3 + tj]
   std::array<PairInteraction, 9> particle_pairs{};
-  // Particle-wall pairs: [ti]
+  // Default / legacy particle-wall pairs: [ti] (used when wall_materials is empty or material_id is out of range)
   std::array<PairInteraction, 3> wall_pairs{};
   double wall_youngs_modulus = 2.0e9; // [Pa] e.g. Acrylic ~ 2–3 GPa, Steel ~ 200 GPa
   double wall_poisson_ratio = 0.35;   // [-]
+  // Optional per-part wall materials indexed by MeshPart3D::material_id
+  std::vector<WallMaterialConfig> wall_materials;
 };
 
 inline InteractionMatrixConfig make_default_interaction_matrix() {
@@ -194,6 +204,7 @@ struct ConeWall3D {
 struct MeshPart3D {
   std::string name;
   bool is_stationary = false;
+  int material_id = 0; // Index into InteractionMatrixConfig::wall_materials (0 = default/legacy fallback)
   // Flat triangle coordinates: 9 doubles per triangle (v0x,v0y,v0z, v1..., v2...)
   std::vector<double> vertices;
 };
@@ -327,6 +338,7 @@ struct SimParams {
   MeshMotionMode mesh_motion_mode = MeshMotionMode::None;
   double mesh_motion_speed = 0.0;           // [rad/s] for Rotate*, [Hz] for Vibrate*
   double mesh_vibration_amp = 0.0;          // [m]
+  double initial_rotation_angle_deg = 0.0;  // [deg] initial rotation phase angle for rotating mesh/drum
 
   uint64_t seed = 20261124ULL;
   bool enable_openmp = true;
@@ -565,6 +577,34 @@ struct SimStats {
   FourWayTransportStats four_way{};
   SolverDiagnostics diagnostics{};
   std::vector<ZoneMetricsSnapshot> zones;
+};
+
+struct AxialBinStats {
+  int bin_index = 0;
+  double range_min_m = 0.0;
+  double range_max_m = 0.0;
+  int count = 0;
+  double mass_kg = 0.0;
+  double count_fraction = 0.0;
+  double mass_fraction = 0.0;
+};
+
+struct AxialDistributionSnapshot {
+  GateAxis axis = GateAxis::Z;
+  double axis_min_m = 0.0;
+  double axis_max_m = 0.0;
+  int total_count = 0;
+  double total_mass_kg = 0.0;
+  int left_count = 0;
+  int right_count = 0;
+  double right_to_left_ratio = 0.0;
+  std::vector<AxialBinStats> bins;
+  bool dead_end_is_max = true;
+  double dead_end_length_m = 0.0;
+  int dead_end_count = 0;
+  double dead_end_mass_kg = 0.0;
+  double dead_end_mass_fraction = 0.0;
+  double dead_end_packing_fraction = 0.0;
 };
 
 } // namespace dem

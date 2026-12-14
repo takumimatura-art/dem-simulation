@@ -2,6 +2,12 @@ import type { CppReplayFrame } from '../types/sim';
 
 export interface ReplayBarCallbacks {
   readonly onSeekFrame: (index: number, frame: CppReplayFrame) => void;
+  readonly onInterpolateFrame?: (
+    frameA: CppReplayFrame,
+    frameB: CppReplayFrame,
+    alpha: number,
+    simTime: number
+  ) => void;
   readonly onPlayStateChange?: (playing: boolean) => void;
 }
 
@@ -176,7 +182,7 @@ export class ReplayBar {
     this.speedSelect = document.createElement('select');
     this.speedSelect.className = 'replay-speed-select';
     this.speedSelect.title = '再生速度倍率';
-    for (const speed of [0.25, 0.5, 1.0, 2.0]) {
+    for (const speed of [0.25, 0.5, 1.0, 2.0, 4.0]) {
       const opt = document.createElement('option');
       opt.value = String(speed);
       opt.textContent = `${speed}x`;
@@ -213,6 +219,10 @@ export class ReplayBar {
 
   public isVisible(): boolean {
     return !this.root.classList.contains('is-hidden');
+  }
+
+  public isPlaying(): boolean {
+    return this.playing;
   }
 
   public setVisible(visible: boolean): void {
@@ -337,17 +347,22 @@ export class ReplayBar {
           const active = this.buffer.getFrame(targetIdx);
           if (active) {
             this.scrubInput.value = String(targetIdx);
-            this.updateUI();
             this.callbacks.onSeekFrame(targetIdx, active);
           }
         }
         if (this.currentIndex >= lastIdx || this.playSimCursor >= lastFrame.simTime) {
-          if (this.currentIndex < lastIdx) {
-            this.seekTo(lastIdx);
-          }
           this.stopPlayback();
+          this.seekTo(lastIdx);
           return;
         }
+        const fA = this.buffer.getFrame(this.currentIndex);
+        const fB = this.buffer.getFrame(this.currentIndex + 1);
+        if (fA && fB) {
+          const span = fB.simTime - fA.simTime;
+          const alpha = span > 1e-6 ? Math.max(0, Math.min(1, (this.playSimCursor - fA.simTime) / span)) : 0;
+          this.callbacks.onInterpolateFrame?.(fA, fB, alpha, this.playSimCursor);
+        }
+        this.updateUI(Math.min(lastFrame.simTime, this.playSimCursor));
       } else {
         const nextIdx = this.currentIndex + 1;
         if (nextIdx > lastIdx) {
@@ -365,7 +380,7 @@ export class ReplayBar {
     });
   }
 
-  private updateUI(): void {
+  private updateUI(overrideSimTime?: number): void {
     const count = this.buffer?.getCount() ?? 0;
     const frame = this.buffer?.getFrame(this.currentIndex) ?? null;
     const endFrame = this.buffer?.getFrame(Math.max(0, count - 1)) ?? null;
@@ -376,7 +391,7 @@ export class ReplayBar {
     this.prevBtn.disabled = disabled || this.currentIndex <= 0;
     this.nextBtn.disabled = disabled || this.currentIndex >= count - 1;
 
-    const curT = frame ? frame.simTime : 0;
+    const curT = overrideSimTime ?? (frame ? frame.simTime : 0);
     const maxT = endFrame ? endFrame.simTime : 0;
     const rev = frame ? frame.completedRevolutions : 0;
     const pCount = frame ? frame.totalParticles : 0;

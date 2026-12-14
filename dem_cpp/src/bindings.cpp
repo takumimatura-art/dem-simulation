@@ -219,12 +219,20 @@ PYBIND11_MODULE(dem_sim, m) {
       .def_readwrite("rolling_damping_ratio", &PairInteraction::rolling_damping_ratio)
       .def_readwrite("cohesion", &PairInteraction::cohesion);
 
+  py::class_<WallMaterialConfig>(m, "WallMaterialConfig")
+      .def(py::init<>())
+      .def_readwrite("label", &WallMaterialConfig::label)
+      .def_readwrite("particle_pairs", &WallMaterialConfig::particle_pairs)
+      .def_readwrite("youngs_modulus", &WallMaterialConfig::youngs_modulus)
+      .def_readwrite("poisson_ratio", &WallMaterialConfig::poisson_ratio);
+
   py::class_<InteractionMatrixConfig>(m, "InteractionMatrixConfig")
       .def(py::init<>())
       .def_readwrite("particle_pairs", &InteractionMatrixConfig::particle_pairs)
       .def_readwrite("wall_pairs", &InteractionMatrixConfig::wall_pairs)
       .def_readwrite("wall_youngs_modulus", &InteractionMatrixConfig::wall_youngs_modulus)
-      .def_readwrite("wall_poisson_ratio", &InteractionMatrixConfig::wall_poisson_ratio);
+      .def_readwrite("wall_poisson_ratio", &InteractionMatrixConfig::wall_poisson_ratio)
+      .def_readwrite("wall_materials", &InteractionMatrixConfig::wall_materials);
 
   py::class_<QuadWall3D>(m, "QuadWall3D")
       .def(py::init<>())
@@ -257,6 +265,7 @@ PYBIND11_MODULE(dem_sim, m) {
       .def(py::init<>())
       .def_readwrite("name", &MeshPart3D::name)
       .def_readwrite("is_stationary", &MeshPart3D::is_stationary)
+      .def_readwrite("material_id", &MeshPart3D::material_id)
       .def_readwrite("vertices", &MeshPart3D::vertices);
 
   py::class_<SpawnPoint3D>(m, "SpawnPoint3D")
@@ -375,6 +384,7 @@ PYBIND11_MODULE(dem_sim, m) {
       .def_readwrite("mesh_motion_mode", &SimParams::mesh_motion_mode)
       .def_readwrite("mesh_motion_speed", &SimParams::mesh_motion_speed)
       .def_readwrite("mesh_vibration_amp", &SimParams::mesh_vibration_amp)
+      .def_readwrite("initial_rotation_angle_deg", &SimParams::initial_rotation_angle_deg)
       .def_readwrite("seed", &SimParams::seed)
       .def_readwrite("enable_openmp", &SimParams::enable_openmp)
       .def_readwrite("num_threads", &SimParams::num_threads)
@@ -522,12 +532,39 @@ PYBIND11_MODULE(dem_sim, m) {
       .def_readonly("diagnostics", &SimStats::diagnostics)
       .def_readonly("zones", &SimStats::zones);
 
+  py::class_<AxialBinStats>(m, "AxialBinStats")
+      .def_readonly("bin_index", &AxialBinStats::bin_index)
+      .def_readonly("range_min_m", &AxialBinStats::range_min_m)
+      .def_readonly("range_max_m", &AxialBinStats::range_max_m)
+      .def_readonly("count", &AxialBinStats::count)
+      .def_readonly("mass_kg", &AxialBinStats::mass_kg)
+      .def_readonly("count_fraction", &AxialBinStats::count_fraction)
+      .def_readonly("mass_fraction", &AxialBinStats::mass_fraction);
+
+  py::class_<AxialDistributionSnapshot>(m, "AxialDistributionSnapshot")
+      .def_readonly("axis", &AxialDistributionSnapshot::axis)
+      .def_readonly("axis_min_m", &AxialDistributionSnapshot::axis_min_m)
+      .def_readonly("axis_max_m", &AxialDistributionSnapshot::axis_max_m)
+      .def_readonly("total_count", &AxialDistributionSnapshot::total_count)
+      .def_readonly("total_mass_kg", &AxialDistributionSnapshot::total_mass_kg)
+      .def_readonly("left_count", &AxialDistributionSnapshot::left_count)
+      .def_readonly("right_count", &AxialDistributionSnapshot::right_count)
+      .def_readonly("right_to_left_ratio", &AxialDistributionSnapshot::right_to_left_ratio)
+      .def_readonly("bins", &AxialDistributionSnapshot::bins)
+      .def_readonly("dead_end_is_max", &AxialDistributionSnapshot::dead_end_is_max)
+      .def_readonly("dead_end_length_m", &AxialDistributionSnapshot::dead_end_length_m)
+      .def_readonly("dead_end_count", &AxialDistributionSnapshot::dead_end_count)
+      .def_readonly("dead_end_mass_kg", &AxialDistributionSnapshot::dead_end_mass_kg)
+      .def_readonly("dead_end_mass_fraction", &AxialDistributionSnapshot::dead_end_mass_fraction)
+      .def_readonly("dead_end_packing_fraction", &AxialDistributionSnapshot::dead_end_packing_fraction);
+
   m.def("load_stl", &load_stl,
         py::arg("path"),
         py::arg("name") = "",
         py::arg("is_stationary") = false,
         py::arg("scale") = 1.0,
-        py::arg("z_up_to_y_up") = false);
+        py::arg("z_up_to_y_up") = false,
+        py::arg("material_id") = 0);
   m.def("compute_mesh_bounds", &compute_mesh_bounds);
   m.def("get_preset", &get_preset);
   m.def("make_custom_mesh_preset", &make_custom_mesh_preset,
@@ -569,6 +606,15 @@ PYBIND11_MODULE(dem_sim, m) {
       .def("calibrate_zone_volumes", &DEMSolver::calibrate_zone_volumes, py::arg("resolution") = 24)
       .def("get_stats", &DEMSolver::get_stats)
       .def("compute_energy_momentum", &DEMSolver::compute_energy_momentum)
+      .def("compute_axial_distribution", &DEMSolver::compute_axial_distribution,
+           py::arg("axis") = GateAxis::Z,
+           py::arg("num_bins") = 5,
+           py::arg("axis_min_m") = 0.0,
+           py::arg("axis_max_m") = 0.0,
+           py::arg("dead_end_length_m") = 0.0,
+           py::arg("dead_end_is_max") = true,
+           py::arg("dead_end_volume_m3") = 0.0,
+           py::arg("split_coord_m") = 0.0)
       .def("get_revolution_records", &DEMSolver::get_revolution_records)
       .def("get_transition_counts", &DEMSolver::get_transition_counts)
       .def("get_transition_masses", &DEMSolver::get_transition_masses)

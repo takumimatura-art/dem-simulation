@@ -313,3 +313,140 @@ TEST(SolverAccuracyTest, SmallParticlesAutoClampFixedDtToRayleighLimit) {
     EXPECT_GT(solver.buffers().count, 50);
   }
 }
+
+namespace dem {
+
+TEST(SolverAccuracyTest, PerPartWallMaterialsApplyDistinctFrictionAndRestitution) {
+  MeshPart3D pad0;
+  pad0.name = "AcrylicPad";
+  pad0.is_stationary = true;
+  pad0.material_id = 0;
+  pad0.vertices = {
+      -0.4, 0.0, -0.2,  -0.05, 0.0, 0.2,  -0.05, 0.0, -0.2,
+      -0.4, 0.0, -0.2,  -0.4,  0.0, 0.2,  -0.05, 0.0,  0.2,
+  };
+
+  MeshPart3D pad1;
+  pad1.name = "PLAPad";
+  pad1.is_stationary = true;
+  pad1.material_id = 1;
+  pad1.vertices = {
+      0.05, 0.0, -0.2,  0.4, 0.0, 0.2,  0.4, 0.0, -0.2,
+      0.05, 0.0, -0.2,  0.05, 0.0, 0.2, 0.4, 0.0,  0.2,
+  };
+
+  DomainBounds3D bounds{-1.0, 1.0, -0.5, 1.0, -1.0, 1.0};
+  PresetDefinition preset = make_custom_mesh_preset(
+      "TwoMaterialPads", {pad0, pad1}, bounds, false, MeshMotionMode::None);
+  preset.spawn_points.clear();
+  preset.initial_fill.enabled = false;
+
+  SimParams params;
+  params.preset_id = PresetId::CustomMesh;
+  params.gravity = 9.80665;
+  params.fixed_dt_sub = 2.0e-5;
+  params.particle_types[0].base_radius = 0.005;
+  params.particle_types[0].density = 1100.0;
+  params.particle_types[0].youngs_modulus = 1.0e7;
+  params.particle_types[0].poisson_ratio = 0.35;
+
+  WallMaterialConfig mat0;
+  mat0.label = "LowFrictionHighBounce";
+  mat0.youngs_modulus = 3.0e9;
+  mat0.poisson_ratio = 0.37;
+  for (auto& p : mat0.particle_pairs) {
+    p.restitution = 0.90;
+    p.sliding_friction = 0.05;
+    p.rolling_friction = 0.005;
+  }
+
+  WallMaterialConfig mat1;
+  mat1.label = "HighFrictionLowBounce";
+  mat1.youngs_modulus = 2.5e9;
+  mat1.poisson_ratio = 0.35;
+  for (auto& p : mat1.particle_pairs) {
+    p.restitution = 0.40;
+    p.sliding_friction = 0.80;
+    p.rolling_friction = 0.10;
+  }
+  params.interaction_matrix.wall_materials = {mat0, mat1};
+
+  DEMSolver solver(preset, params);
+  ASSERT_TRUE(solver.spawn_particle(-0.25, 0.02, 0.0, 0, 0.35, -0.4, 0.0));
+  ASSERT_TRUE(solver.spawn_particle(0.20, 0.02, 0.0, 0, 0.35, -0.4, 0.0));
+
+  solver.step(0.08, params);
+  const auto& b = solver.buffers();
+  ASSERT_EQ(b.count, 2);
+  EXPECT_GT(b.vx[0], b.vx[1] + 0.05);
+  EXPECT_GT(b.y[0], b.y[1] + 0.002);
+}
+
+TEST(SolverAccuracyTest, InitialRotationAngleStartsAtConfiguredPhaseAndCountsElapsedRevs) {
+  MeshPart3D blade;
+  blade.name = "ScrewBlade";
+  blade.is_stationary = false;
+  blade.vertices = {
+      0.0, 0.0, -0.05,  0.1, 0.0, -0.05,  0.1, 0.0, 0.05,
+  };
+  DomainBounds3D bounds{-0.5, 0.5, -0.5, 0.5, -0.5, 0.5};
+  PresetDefinition preset = make_custom_mesh_preset(
+      "InitAngleTest", {blade}, bounds, false, MeshMotionMode::RotateZ);
+  preset.spawn_points.clear();
+
+  SimParams params;
+  params.preset_id = PresetId::CustomMesh;
+  params.mesh_motion_mode = MeshMotionMode::RotateZ;
+  params.mesh_motion_speed = 2.0 * PI; // 1 rev/s
+  params.initial_rotation_angle_deg = 180.0;
+  params.fixed_dt_sub = 1.0e-3;
+
+  DEMSolver solver(preset, params);
+  EXPECT_NEAR(solver.mesh_transform().angle, PI, 1e-12);
+  EXPECT_NEAR(solver.mesh_transform().rot_z, PI, 1e-12);
+  auto st0 = solver.get_stats();
+  EXPECT_NEAR(st0.total_rotation_angle_rad, 0.0, 1e-12);
+  EXPECT_EQ(st0.completed_revolutions, 0);
+
+  solver.step_substeps(600, 1.0e-3, params);
+  auto st1 = solver.get_stats();
+  EXPECT_NEAR(solver.mesh_transform().angle, PI + 0.6 * 2.0 * PI, 1e-6);
+  EXPECT_NEAR(st1.total_rotation_angle_rad, 0.6 * 2.0 * PI, 1e-6);
+  EXPECT_EQ(st1.completed_revolutions, 0);
+
+  solver.step_substeps(500, 1.0e-3, params);
+  auto st2 = solver.get_stats();
+  EXPECT_EQ(st2.completed_revolutions, 1);
+}
+
+TEST(SolverAccuracyTest, AxialDistributionAndDeadEndRetentionMetrics) {
+  PresetDefinition preset;
+  preset.bounds = {-0.075, 0.075, -0.075, 0.075, -0.25, 0.25};
+  preset.drum_radius = 0.075;
+  SimParams params;
+  params.particle_types[0].base_radius = 0.003;
+  params.particle_types[0].density = 1800.0;
+
+  DEMSolver solver(preset, params);
+  solver.spawn_particle(0.0, 0.0, -0.20, 0);
+  solver.spawn_particle(0.0, 0.0, 0.08, 0);
+  solver.spawn_particle(0.0, 0.0, 0.18, 0);
+  solver.spawn_particle(0.0, 0.0, 0.21, 0);
+  solver.spawn_particle(0.0, 0.0, 0.24, 0);
+
+  const auto snap = solver.compute_axial_distribution(
+      GateAxis::Z, 5, -0.25, 0.25, 0.10, true, 0.0, 0.0);
+  EXPECT_EQ(snap.total_count, 5);
+  EXPECT_EQ(snap.left_count, 1);
+  EXPECT_EQ(snap.right_count, 4);
+  EXPECT_NEAR(snap.right_to_left_ratio, 4.0, 1e-12);
+  ASSERT_EQ(snap.bins.size(), 5u);
+  EXPECT_EQ(snap.bins[0].count, 1);
+  EXPECT_EQ(snap.bins[3].count, 1);
+  EXPECT_EQ(snap.bins[4].count, 3);
+  EXPECT_EQ(snap.dead_end_count, 3);
+  EXPECT_NEAR(snap.dead_end_mass_fraction, 0.6, 1e-12);
+  EXPECT_GT(snap.dead_end_packing_fraction, 0.0);
+}
+
+} // namespace dem

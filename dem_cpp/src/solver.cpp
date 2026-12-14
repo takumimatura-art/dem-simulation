@@ -175,15 +175,7 @@ void DEMSolver::reset(const SimParams& params) {
   next_particle_id_ = 1;
   buf_.count = 0;
   sim_time_ = 0.0;
-  drum_angle_ = 0.0;
-  mesh_transform_ = MeshTransformState{};
   last_mesh_motion_mode_ = params_.mesh_motion_mode;
-  mesh_vx_ = mesh_vy_ = mesh_vz_ = 0.0;
-  mesh_wx_ = mesh_wy_ = mesh_wz_ = 0.0;
-  mesh_phase_ = 0.0;
-  mesh_cos_ = 1.0;
-  mesh_sin_ = 0.0;
-  mesh_rot_axis_ = 0;
 
   spawned_total_count_ = 0;
   spawned_total_mass_ = 0.0;
@@ -239,6 +231,7 @@ void DEMSolver::reset(const SimParams& params) {
   disp_accum_ = wall_disp_accum_ = mesh_disp_accum_ = 0.0;
 
   build_primitives();
+  apply_initial_rotation_angle();
   sync_params(params_);
   tracker_.reset(preset_.zones, 0.0);
   update_spatial_cell_size();
@@ -468,7 +461,49 @@ void DEMSolver::sync_params(const SimParams& params) {
         ti.youngs_modulus, ti.poisson_ratio, im.wall_youngs_modulus, im.wall_poisson_ratio);
   }
 
+  wall_mat_caches_.resize(im.wall_materials.size());
+  for (size_t m = 0; m < im.wall_materials.size(); ++m) {
+    const auto& wm = im.wall_materials[m];
+    auto& cache = wall_mat_caches_[m];
+    for (int i = 0; i < PARTICLE_TYPE_COUNT; ++i) {
+      const auto& ti = params_.particle_types[i];
+      cache.beta[i] = restitution_to_beta(wm.particle_pairs[i].restitution);
+      cache.e_star[i] = effective_youngs_modulus(
+          ti.youngs_modulus, ti.poisson_ratio, wm.youngs_modulus, wm.poisson_ratio);
+      cache.g_star[i] = effective_shear_modulus(
+          ti.youngs_modulus, ti.poisson_ratio, wm.youngs_modulus, wm.poisson_ratio);
+    }
+  }
+
   update_verlet_skin();
+}
+
+void DEMSolver::apply_initial_rotation_angle() {
+  const double init_rad = params_.initial_rotation_angle_deg * (PI / 180.0);
+  drum_angle_ = init_rad;
+  mesh_transform_ = MeshTransformState{};
+  mesh_vx_ = mesh_vy_ = mesh_vz_ = 0.0;
+  mesh_wx_ = mesh_wy_ = mesh_wz_ = 0.0;
+  mesh_phase_ = 0.0;
+  mesh_rot_axis_ = (params_.mesh_motion_mode == MeshMotionMode::RotateX)
+                       ? 1
+                       : (params_.mesh_motion_mode == MeshMotionMode::RotateY
+                              ? 2
+                              : (params_.mesh_motion_mode == MeshMotionMode::RotateZ ? 3 : 0));
+  if (mesh_rot_axis_ != 0) {
+    mesh_transform_.angle = init_rad;
+    mesh_transform_.rot_x = (mesh_rot_axis_ == 1) ? init_rad : 0.0;
+    mesh_transform_.rot_y = (mesh_rot_axis_ == 2) ? init_rad : 0.0;
+    mesh_transform_.rot_z = (mesh_rot_axis_ == 3) ? init_rad : 0.0;
+    mesh_cos_ = std::cos(init_rad);
+    mesh_sin_ = std::sin(init_rad);
+  } else {
+    mesh_cos_ = 1.0;
+    mesh_sin_ = 0.0;
+  }
+  if (has_rotating_quads_) {
+    update_rotating_quads(preset_.drum_center.x, preset_.drum_center.y);
+  }
 }
 
 void DEMSolver::update_verlet_skin() {
@@ -1111,22 +1146,13 @@ void DEMSolver::begin_active_transport_phase() {
   settling_duration_s_ = settling_elapsed_s_;
   batch_remaining_ = false;
   sim_time_ = 0.0;
-  drum_angle_ = 0.0;
-  mesh_transform_ = MeshTransformState{};
-  mesh_vx_ = mesh_vy_ = mesh_vz_ = 0.0;
-  mesh_wx_ = mesh_wy_ = mesh_wz_ = 0.0;
-  mesh_phase_ = 0.0;
-  mesh_cos_ = 1.0;
-  mesh_sin_ = 0.0;
+  apply_initial_rotation_angle();
   wall_force_ = Vec3{};
   wall_force_mag_ = 0.0;
   wall_torque_ = Vec3{};
   wall_torque_axis_ = 0.0;
   wall_power_w_ = 0.0;
   cumulative_wall_work_ = 0.0;
-  if (has_rotating_quads_) {
-    update_rotating_quads(preset_.drum_center.x, preset_.drum_center.y);
-  }
   tracker_.lock_settled_baseline(buf_, 0.0);
   diag_.kn_cap_activations = 0;
   diag_.depenetration_events = 0;
@@ -1207,19 +1233,8 @@ void DEMSolver::restore_checkpoint(const SolverStateCheckpoint& ckpt, const SimP
   phase_ = SolverPhase::Active;
   batch_remaining_ = false;
   sim_time_ = 0.0;
-  drum_angle_ = 0.0;
-  mesh_transform_ = MeshTransformState{};
   last_mesh_motion_mode_ = params_.mesh_motion_mode;
-  mesh_vx_ = mesh_vy_ = mesh_vz_ = 0.0;
-  mesh_wx_ = mesh_wy_ = mesh_wz_ = 0.0;
-  mesh_phase_ = 0.0;
-  mesh_cos_ = 1.0;
-  mesh_sin_ = 0.0;
-  mesh_rot_axis_ = (params_.mesh_motion_mode == MeshMotionMode::RotateX)
-                       ? 1
-                       : (params_.mesh_motion_mode == MeshMotionMode::RotateY
-                              ? 2
-                              : (params_.mesh_motion_mode == MeshMotionMode::RotateZ ? 3 : 0));
+  apply_initial_rotation_angle();
   wall_force_ = Vec3{};
   wall_force_mag_ = 0.0;
   wall_torque_ = Vec3{};
@@ -1227,9 +1242,6 @@ void DEMSolver::restore_checkpoint(const SolverStateCheckpoint& ckpt, const SimP
   wall_power_w_ = 0.0;
   cumulative_wall_work_ = 0.0;
   diag_ = SolverDiagnostics{};
-  if (has_rotating_quads_) {
-    update_rotating_quads(preset_.drum_center.x, preset_.drum_center.y);
-  }
   spatial_hash_.resize(cap);
   update_spatial_cell_size();
   spatial_hash_.rebuild(buf_.x.data(), buf_.y.data(), buf_.z.data(), buf_.count);
@@ -2189,11 +2201,18 @@ double DEMSolver::step_substep(double dt_sub, bool track_contact_force, double a
                                 int64_t& local_kn_caps,
                                 double& sum_wfx, double& sum_wfy, double& sum_wfz,
                                 double& sum_wtx, double& sum_wty, double& sum_wtz,
-                                double rcx, double rcy, double rcz) {
+                                double rcx, double rcy, double rcz,
+                                int wall_mat_id = -1) {
     const double r = buf_.radius[i];
     local_max_ovl = std::max(local_max_ovl, overlap / r);
     const int pt = buf_.type[i] < PARTICLE_TYPE_COUNT ? buf_.type[i] : 0;
-    const auto& wi = params_.interaction_matrix.wall_pairs[pt];
+    const bool use_mat =
+        (wall_mat_id >= 0 &&
+         wall_mat_id < static_cast<int>(params_.interaction_matrix.wall_materials.size()) &&
+         wall_mat_id < static_cast<int>(wall_mat_caches_.size()));
+    const auto& wi = use_mat
+                         ? params_.interaction_matrix.wall_materials[wall_mat_id].particle_pairs[pt]
+                         : params_.interaction_matrix.wall_pairs[pt];
     const auto& tc = params_.particle_types[pt];
 
     const double dvx = buf_.vx[i] - vwx;
@@ -2218,11 +2237,11 @@ double DEMSolver::step_substep(double dt_sub, bool track_contact_force, double a
     ci.wx_rel = buf_.wx[i] - wwx;
     ci.wy_rel = buf_.wy[i] - wwy;
     ci.wz_rel = buf_.wz[i] - wwz;
-    ci.e_star = wall_e_star_[pt];
-    ci.g_star = wall_g_star_[pt];
+    ci.e_star = use_mat ? wall_mat_caches_[wall_mat_id].e_star[pt] : wall_e_star_[pt];
+    ci.g_star = use_mat ? wall_mat_caches_[wall_mat_id].g_star[pt] : wall_g_star_[pt];
     ci.kn_linear = tc.linear_kn * 1.5;
     ci.kt_linear = tc.linear_kt * 1.5;
-    ci.beta = wall_beta_[pt];
+    ci.beta = use_mat ? wall_mat_caches_[wall_mat_id].beta[pt] : wall_beta_[pt];
     ci.mu_s = wi.sliding_friction;
     ci.mu_r = wi.rolling_friction;
     ci.alpha_r = wi.rolling_stiffness_ratio;
@@ -2546,7 +2565,8 @@ double DEMSolver::step_substep(double dt_sub, bool track_contact_force, double a
                            local_max_ovl, local_kn_caps,
                            local_mfx, local_mfy, local_mfz,
                            local_mtx, local_mty, local_mtz,
-                           mesh_transform_.pos_x, mesh_transform_.pos_y, mesh_transform_.pos_z);
+                           mesh_transform_.pos_x, mesh_transform_.pos_y, mesh_transform_.pos_z,
+                           mesh_bvh_.tri_material_id(tri));
       }
     };
 
@@ -3080,10 +3100,12 @@ SimStats DEMSolver::step_substeps(int num_substeps, double dt_sub, const SimPara
   } else {
     sim_time_ += dt;
 
-    const double rot_angle =
+    const double init_rad = params_.initial_rotation_angle_deg * (PI / 180.0);
+    const double raw_rot_angle =
         (!mesh_bvh_.empty() && params_.mesh_motion_mode != MeshMotionMode::None)
             ? mesh_transform_.angle
             : drum_angle_;
+    const double rot_angle = raw_rot_angle - init_rad;
     const double omega =
         (!mesh_bvh_.empty() && params_.mesh_motion_mode != MeshMotionMode::None)
             ? params_.mesh_motion_speed
@@ -3168,10 +3190,12 @@ SimStats DEMSolver::get_stats() const {
   st.sim_time = (phase_ == SolverPhase::Settling) ? settling_elapsed_s_ : sim_time_;
   st.phase = phase_;
   st.settling_duration_s = (phase_ == SolverPhase::Settling) ? settling_elapsed_s_ : settling_duration_s_;
-  st.total_rotation_angle_rad =
+  const double init_rad = params_.initial_rotation_angle_deg * (PI / 180.0);
+  const double raw_rot_angle =
       (!mesh_bvh_.empty() && params_.mesh_motion_mode != MeshMotionMode::None)
           ? mesh_transform_.angle
           : drum_angle_;
+  st.total_rotation_angle_rad = raw_rot_angle - init_rad;
   const double omega =
       (phase_ == SolverPhase::Settling)
           ? 0.0
@@ -3207,6 +3231,129 @@ SimStats DEMSolver::get_stats() const {
   st.diagnostics = diag_;
   st.zones = tracker_.zone_snapshots();
   return st;
+}
+
+AxialDistributionSnapshot DEMSolver::compute_axial_distribution(
+    GateAxis axis,
+    int num_bins,
+    double axis_min_m,
+    double axis_max_m,
+    double dead_end_length_m,
+    bool dead_end_is_max,
+    double dead_end_volume_m3,
+    double split_coord_m) const {
+  AxialDistributionSnapshot snap{};
+  snap.axis = axis;
+  snap.dead_end_is_max = dead_end_is_max;
+
+  const int bins_n = std::max(1, num_bins);
+  const int count = buf_.count;
+
+  auto get_coord = [&](int i) -> double {
+    if (axis == GateAxis::X) return buf_.x[i];
+    if (axis == GateAxis::Y) return buf_.y[i];
+    return buf_.z[i];
+  };
+
+  double lo = axis_min_m;
+  double hi = axis_max_m;
+  if (hi <= lo) {
+    if (axis == GateAxis::X) {
+      lo = preset_.bounds.min_x;
+      hi = preset_.bounds.max_x;
+    } else if (axis == GateAxis::Y) {
+      lo = preset_.bounds.min_y;
+      hi = preset_.bounds.max_y;
+    } else {
+      lo = preset_.bounds.min_z;
+      hi = preset_.bounds.max_z;
+    }
+    if (hi <= lo && count > 0) {
+      lo = hi = get_coord(0);
+      for (int i = 1; i < count; ++i) {
+        const double c = get_coord(i);
+        lo = std::min(lo, c);
+        hi = std::max(hi, c);
+      }
+      if (hi <= lo) hi = lo + 1e-3;
+    }
+  }
+  const double span = std::max(1e-9, hi - lo);
+  const double bin_w = span / static_cast<double>(bins_n);
+
+  snap.axis_min_m = lo;
+  snap.axis_max_m = hi;
+  snap.bins.resize(static_cast<size_t>(bins_n));
+  for (int b = 0; b < bins_n; ++b) {
+    snap.bins[b].bin_index = b;
+    snap.bins[b].range_min_m = lo + b * bin_w;
+    snap.bins[b].range_max_m = (b + 1 == bins_n) ? hi : (lo + (b + 1) * bin_w);
+  }
+
+  const double dead_len = (dead_end_length_m > 0.0) ? dead_end_length_m : bin_w;
+  snap.dead_end_length_m = dead_len;
+  const double dead_lo = dead_end_is_max ? (hi - dead_len) : lo;
+  const double dead_hi = dead_end_is_max ? hi : (lo + dead_len);
+
+  double dead_solid_vol = 0.0;
+  for (int i = 0; i < count; ++i) {
+    const double c = get_coord(i);
+    const double m = buf_.mass[i];
+    const double r = buf_.radius[i];
+    ++snap.total_count;
+    snap.total_mass_kg += m;
+    if (c < split_coord_m) {
+      ++snap.left_count;
+    } else {
+      ++snap.right_count;
+    }
+    int b = static_cast<int>(std::floor((c - lo) / bin_w));
+    b = std::clamp(b, 0, bins_n - 1);
+    ++snap.bins[b].count;
+    snap.bins[b].mass_kg += m;
+
+    if (c >= dead_lo && c <= dead_hi) {
+      ++snap.dead_end_count;
+      snap.dead_end_mass_kg += m;
+      dead_solid_vol += FOUR_THIRDS_PI * r * r * r;
+    }
+  }
+
+  if (snap.left_count > 0) {
+    snap.right_to_left_ratio =
+        static_cast<double>(snap.right_count) / static_cast<double>(snap.left_count);
+  }
+  for (auto& bs : snap.bins) {
+    bs.count_fraction = (snap.total_count > 0)
+                            ? (static_cast<double>(bs.count) / static_cast<double>(snap.total_count))
+                            : 0.0;
+    bs.mass_fraction = (snap.total_mass_kg > 1e-18) ? (bs.mass_kg / snap.total_mass_kg) : 0.0;
+  }
+  snap.dead_end_mass_fraction =
+      (snap.total_mass_kg > 1e-18) ? (snap.dead_end_mass_kg / snap.total_mass_kg) : 0.0;
+
+  double dead_vol = dead_end_volume_m3;
+  if (dead_vol <= 0.0) {
+    if (preset_.drum_radius > 1e-9) {
+      dead_vol = PI * preset_.drum_radius * preset_.drum_radius * dead_len;
+    } else {
+      double area = 0.0;
+      if (axis == GateAxis::X) {
+        area = std::max(0.0, preset_.bounds.max_y - preset_.bounds.min_y) *
+               std::max(0.0, preset_.bounds.max_z - preset_.bounds.min_z);
+      } else if (axis == GateAxis::Y) {
+        area = std::max(0.0, preset_.bounds.max_x - preset_.bounds.min_x) *
+               std::max(0.0, preset_.bounds.max_z - preset_.bounds.min_z);
+      } else {
+        area = std::max(0.0, preset_.bounds.max_x - preset_.bounds.min_x) *
+               std::max(0.0, preset_.bounds.max_y - preset_.bounds.min_y);
+      }
+      dead_vol = area * dead_len;
+    }
+  }
+  snap.dead_end_packing_fraction =
+      (dead_vol > 1e-18) ? std::clamp(dead_solid_vol / dead_vol, 0.0, 1.0) : 0.0;
+  return snap;
 }
 
 void DEMSolver::export_particles_vtp(const std::string& path) const {

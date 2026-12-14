@@ -92,6 +92,15 @@ public:
 
   SimStats get_stats() const;
   EnergyMomentumStats compute_energy_momentum() const;
+  AxialDistributionSnapshot compute_axial_distribution(
+      GateAxis axis = GateAxis::Z,
+      int num_bins = 5,
+      double axis_min_m = 0.0,
+      double axis_max_m = 0.0,
+      double dead_end_length_m = 0.0,
+      bool dead_end_is_max = true,
+      double dead_end_volume_m3 = 0.0,
+      double split_coord_m = 0.0) const;
   std::vector<RevolutionRecord> get_revolution_records() const {
     return tracker_.revolution_records();
   }
@@ -140,6 +149,7 @@ private:
 
   void build_primitives();
   void sync_params(const SimParams& params);
+  void apply_initial_rotation_angle();
   void update_spatial_cell_size();
   void update_verlet_skin();
   void populate_initial_fill();
@@ -201,6 +211,12 @@ private:
   std::array<double, 3> wall_beta_{};
   std::array<double, 3> wall_e_star_{};
   std::array<double, 3> wall_g_star_{};
+  struct WallMaterialCache {
+    std::array<double, PARTICLE_TYPE_COUNT> beta{};
+    std::array<double, PARTICLE_TYPE_COUNT> e_star{};
+    std::array<double, PARTICLE_TYPE_COUNT> g_star{};
+  };
+  std::vector<WallMaterialCache> wall_mat_caches_;
 
   double active_max_radius_ = 0.01;
   double current_verlet_skin_ = 0.01;

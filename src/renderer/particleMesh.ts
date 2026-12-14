@@ -115,7 +115,9 @@ export class ParticleMesh {
     zones: readonly RegionZone3D[],
     colorbarConfig: ColorbarConfig | undefined,
     particleTypes: readonly ParticleTypeConfig[] | undefined,
-    rtdAgeScaleMax: number
+    rtdAgeScaleMax: number,
+    nextView: DataView | null = null,
+    alpha = 0
   ): void {
     const count = Math.max(0, Math.min(renderedCount, this.maxParticles));
     this.mesh.count = count;
@@ -159,13 +161,32 @@ export class ParticleMesh {
     const STRIDE_BYTES = 36;
     const mat = this.matrixArray;
     const col = this.colorArray;
+    const canInterpolate =
+      nextView !== null &&
+      alpha > 1e-4 &&
+      alpha < 1 - 1e-4 &&
+      nextView.byteLength >= HEADER_BYTES + count * STRIDE_BYTES;
 
     for (let i = 0; i < count; i++) {
       const off = HEADER_BYTES + i * STRIDE_BYTES;
-      const x = view.getFloat32(off, true);
-      const y = view.getFloat32(off + 4, true);
-      const z = view.getFloat32(off + 8, true);
+      let x = view.getFloat32(off, true);
+      let y = view.getFloat32(off + 4, true);
+      let z = view.getFloat32(off + 8, true);
       const r = view.getFloat32(off + 12, true);
+      if (canInterpolate) {
+        const x1 = nextView.getFloat32(off, true);
+        const y1 = nextView.getFloat32(off + 4, true);
+        const z1 = nextView.getFloat32(off + 8, true);
+        const dx = x1 - x;
+        const dy = y1 - y;
+        const dz = z1 - z;
+        const maxJump = Math.max(0.04, r * 12);
+        if (dx * dx + dy * dy + dz * dz <= maxJump * maxJump) {
+          x += dx * alpha;
+          y += dy * alpha;
+          z += dz * alpha;
+        }
+      }
       const speed = view.getFloat32(off + 16, true);
       const force = view.getFloat32(off + 20, true);
       const age = view.getFloat32(off + 24, true);

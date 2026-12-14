@@ -30,7 +30,8 @@ MeshPart3D load_stl(const std::string& path,
                     const std::string& name = "",
                     bool is_stationary = false,
                     double scale = 1.0,
-                    bool z_up_to_y_up = false);
+                    bool z_up_to_y_up = false,
+                    int material_id = 0);
 
 DomainBounds3D compute_mesh_bounds(const std::vector<MeshPart3D>& parts);
 
@@ -65,6 +66,12 @@ public:
   const std::vector<double>& tri_max_z() const noexcept { return tri_max_z_; }
   const std::vector<uint32_t>& tri_vids() const noexcept { return tri_vids_; }
   const std::vector<uint32_t>& tri_eids() const noexcept { return tri_eids_; }
+  const std::vector<int>& tri_material_ids() const noexcept { return tri_material_ids_; }
+  int tri_material_id(int tri_idx) const noexcept {
+    return (tri_idx >= 0 && tri_idx < static_cast<int>(tri_material_ids_.size()))
+               ? tri_material_ids_[tri_idx]
+               : 0;
+  }
 
   /**
    * Computes Ericson's exact closest point on triangle `tri_idx` to query point (px, py, pz),
@@ -155,6 +162,7 @@ private:
   std::vector<double> tri_min_z_, tri_max_z_;
   std::vector<uint32_t> tri_vids_;
   std::vector<uint32_t> tri_eids_;
+  std::vector<int> tri_material_ids_;
 
   std::vector<double> bvh_min_x_, bvh_max_x_;
   std::vector<double> bvh_min_y_, bvh_max_y_;

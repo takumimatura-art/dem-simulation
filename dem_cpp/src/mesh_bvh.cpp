@@ -131,7 +131,8 @@ MeshPart3D load_stl(const std::string& path,
                     const std::string& name,
                     bool is_stationary,
                     double scale,
-                    bool z_up_to_y_up) {
+                    bool z_up_to_y_up,
+                    int material_id) {
   std::ifstream ifs(path, std::ios::binary | std::ios::ate);
   if (!ifs) {
     throw std::runtime_error("Failed to open STL file: " + path);
@@ -149,6 +150,7 @@ MeshPart3D load_stl(const std::string& path,
   MeshPart3D part;
   part.name = name.empty() ? path : name;
   part.is_stationary = is_stationary;
+  part.material_id = material_id;
 
   if (looks_like_ascii_stl(buf)) {
     std::string text(reinterpret_cast<const char*>(buf.data()), buf.size());
@@ -235,6 +237,7 @@ void MeshBVH::clear() {
   tri_max_z_.clear();
   tri_vids_.clear();
   tri_eids_.clear();
+  tri_material_ids_.clear();
   bvh_min_x_.clear();
   bvh_max_x_.clear();
   bvh_min_y_.clear();
@@ -268,6 +271,7 @@ void MeshBVH::build(const std::vector<MeshPart3D>& parts) {
   std::vector<double> raw_min_y(total_tris_), raw_max_y(total_tris_);
   std::vector<double> raw_min_z(total_tris_), raw_max_z(total_tris_);
   std::vector<double> cent_x(total_tris_), cent_y(total_tris_), cent_z(total_tris_);
+  std::vector<int> raw_material_ids(total_tris_, 0);
   std::vector<int> tri_order(total_tris_);
 
   int moving_cursor = 0;
@@ -279,6 +283,7 @@ void MeshBVH::build(const std::vector<MeshPart3D>& parts) {
     for (int t = 0; t < tc; ++t) {
       const int idx = p.is_stationary ? static_cursor++ : moving_cursor++;
       tri_order[idx] = idx;
+      raw_material_ids[idx] = p.material_id;
       const size_t src = static_cast<size_t>(t) * 9;
       const size_t dst = static_cast<size_t>(idx) * 9;
       for (int k = 0; k < 9; ++k) {
@@ -360,6 +365,7 @@ void MeshBVH::build(const std::vector<MeshPart3D>& parts) {
   tri_max_y_.resize(total_tris_);
   tri_min_z_.resize(total_tris_);
   tri_max_z_.resize(total_tris_);
+  tri_material_ids_.resize(total_tris_, 0);
 
   for (int i = 0; i < total_tris_; ++i) {
     const int src_tri = sorted_tris[i];
@@ -376,6 +382,7 @@ void MeshBVH::build(const std::vector<MeshPart3D>& parts) {
     tri_max_y_[i] = raw_max_y[src_tri];
     tri_min_z_[i] = raw_min_z[src_tri];
     tri_max_z_[i] = raw_max_z[src_tri];
+    tri_material_ids_[i] = raw_material_ids[src_tri];
   }
 
   // Topology welding separately for moving [0..moving_tri_count_) and static [moving_tri_count_..total_tris_)

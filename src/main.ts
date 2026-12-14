@@ -274,6 +274,7 @@ function bootstrap(): void {
     phase?: string;
   }> = [];
   let replayBar: ReplayBar | null = null;
+  let lastReplayDomSyncMs = 0;
 
   const renderLastCppFrame = (): void => {
     if (!lastCppFrameView) return;
@@ -372,8 +373,18 @@ function bootstrap(): void {
   const applyReplayFrame = (frame: CppReplayFrame): void => {
     lastCppRenderedCount = frame.renderedParticles;
     lastCppFrameView = new DataView(frame.compactBuffer);
-    renderLastCppFrame();
+    if (!replayBar?.isPlaying()) {
+      renderLastCppFrame();
+    }
+
+    const nowMs = performance.now();
+    if (replayBar?.isPlaying() && nowMs - lastReplayDomSyncMs < 100) {
+      return;
+    }
+    lastReplayDomSyncMs = nowMs;
+
     applyCppTelemetryStatsOnly(frame.stats);
+
     const replayStatusMsg: CppStatusMessage = {
       type: 'status',
       status: lastCppStatus?.status ?? 'completed',
@@ -392,6 +403,45 @@ function bootstrap(): void {
     };
     hud.setCppTelemetry(replayStatusMsg);
     controlPanel.setCppStatus(replayStatusMsg, cppReachable);
+  };
+
+  const applyInterpolatedReplayFrame = (
+    frameA: CppReplayFrame,
+    frameB: CppReplayFrame,
+    alpha: number
+  ): void => {
+    const viewA = new DataView(frameA.compactBuffer);
+    const viewB =
+      frameA.renderedParticles === frameB.renderedParticles
+        ? new DataView(frameB.compactBuffer)
+        : null;
+    lastCppRenderedCount = frameA.renderedParticles;
+    lastCppFrameView = viewA;
+
+    particleMesh.updateFromCompactFrame(
+      frameA.renderedParticles,
+      viewA,
+      colorMode,
+      latestZones,
+      colorbarConfig,
+      params.particleTypes,
+      params.rtdAgeScaleMax,
+      viewB,
+      alpha
+    );
+
+    const lerp = (a: number, b: number): number => a + (b - a) * alpha;
+    latestDrumAngle = lerp(frameA.rotationAngleRad, frameB.rotationAngleRad);
+    latestMeshTransform = {
+      x: lerp(frameA.meshTransform.x, frameB.meshTransform.x),
+      y: lerp(frameA.meshTransform.y, frameB.meshTransform.y),
+      z: lerp(frameA.meshTransform.z, frameB.meshTransform.z),
+      rx: lerp(frameA.meshTransform.rx, frameB.meshTransform.rx),
+      ry: lerp(frameA.meshTransform.ry, frameB.meshTransform.ry),
+      rz: lerp(frameA.meshTransform.rz, frameB.meshTransform.rz),
+    };
+    boundaryMesh.updateDrumAngle(latestDrumAngle);
+    boundaryMesh.updateMeshTransform(latestMeshTransform);
   };
 
   const syncReplayBarVisibility = (msg: CppStatusMessage | null): void => {
@@ -1432,6 +1482,9 @@ function bootstrap(): void {
   replayBar = new ReplayBar(viewportEl, {
     onSeekFrame: (_index, frame) => {
       applyReplayFrame(frame);
+    },
+    onInterpolateFrame: (frameA, frameB, alpha) => {
+      applyInterpolatedReplayFrame(frameA, frameB, alpha);
     },
   });
   syncReplayBarVisibility(lastCppStatus);

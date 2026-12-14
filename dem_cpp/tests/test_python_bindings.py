@@ -355,3 +355,151 @@ def test_zone_mesh_without_explicit_role_stays_custom_when_chambers_exist():
         dem_sim.ZoneRole.RightChamber,
     ]
 
+
+def test_wall_materials_initial_angle_type_c_rolling_and_fallback(tmp_path):
+    # 1) Wall materials + Type C rolling stiffness/damping + initialRotationAngleDeg
+    proj = {
+        "params": {
+            "presetId": "custom-3mf",
+            "meshMotionMode": "rotate-z",
+            "meshMotionSpeed": 0.1,
+            "initialRotationAngleDeg": 90.0,
+            "particleTypes": [
+                {"enabled": True, "label": "BB", "ratio": 100, "baseRadius": 0.003, "density": 1800.0},
+            ],
+            "interactionMatrix": {
+                "pairs": {
+                    "aa": {
+                        "restitution": 0.6,
+                        "slidingFriction": 0.25,
+                        "rollingFriction": 0.02,
+                        "rollingStiffnessRatio": 2.5,
+                        "rollingDampingRatio": 0.45,
+                    },
+                    "aWall": {
+                        "restitution": 0.65,
+                        "slidingFriction": 0.30,
+                        "rollingFriction": 0.015,
+                        "rollingStiffnessRatio": 1.8,
+                        "rollingDampingRatio": 0.35,
+                    },
+                },
+                "wallMaterials": [
+                    {
+                        "label": "AcrylicOuter",
+                        "youngsModulusPa": 3.0e9,
+                        "poissonRatio": 0.37,
+                        "slidingFriction": 0.22,
+                        "restitution": 0.70,
+                        "rollingFriction": 0.01,
+                    },
+                    {
+                        "label": "PLAScrew",
+                        "youngsModulusPa": 2.4e9,
+                        "poissonRatio": 0.35,
+                        "slidingFriction": 0.42,
+                        "restitution": 0.55,
+                        "rollingFriction": 0.03,
+                        "rollingStiffnessRatio": 1.5,
+                        "rollingDampingRatio": 0.40,
+                    },
+                ],
+            },
+        },
+        "meshParts": [
+            {
+                "name": "OuterDrum",
+                "isStationary": True,
+                "materialId": 0,
+                "vertices": [0.0, 0.0, 0.0, 0.1, 0.0, 0.0, 0.0, 0.1, 0.0],
+            },
+            {
+                "name": "ScrewBlade",
+                "isStationary": False,
+                "materialId": 1,
+                "vertices": [0.0, 0.0, 0.05, 0.1, 0.0, 0.05, 0.0, 0.1, 0.05],
+            },
+        ],
+    }
+    preset, params = build_preset_and_params_from_dict(proj)
+    assert params.initial_rotation_angle_deg == pytest.approx(90.0)
+    assert params.interaction_matrix.particle_pairs[0].rolling_stiffness_ratio == pytest.approx(2.5)
+    assert params.interaction_matrix.particle_pairs[0].rolling_damping_ratio == pytest.approx(0.45)
+    assert params.interaction_matrix.wall_pairs[0].rolling_stiffness_ratio == pytest.approx(1.8)
+    assert params.interaction_matrix.wall_pairs[0].rolling_damping_ratio == pytest.approx(0.35)
+    assert len(params.interaction_matrix.wall_materials) == 2
+    assert params.interaction_matrix.wall_materials[0].label == "AcrylicOuter"
+    assert params.interaction_matrix.wall_materials[0].particle_pairs[0].sliding_friction == pytest.approx(0.22)
+    assert params.interaction_matrix.wall_materials[1].particle_pairs[0].sliding_friction == pytest.approx(0.42)
+    assert params.interaction_matrix.wall_materials[1].particle_pairs[0].rolling_stiffness_ratio == pytest.approx(1.5)
+    assert preset.mesh_parts[0].material_id == 0
+    assert preset.mesh_parts[1].material_id == 1
+
+    # 2) Global friction/restitution fallback when interactionMatrix.pairs is omitted (Gap 5)
+    proj_fallback = {
+        "params": {
+            "presetId": "hopper",
+            "friction": 0.28,
+            "restitution": 0.62,
+            "rollingFriction": 0.03,
+            "rollingStiffnessRatio": 1.6,
+            "rollingDampingRatio": 0.42,
+            "particleTypes": [
+                {"enabled": True, "label": "BB", "ratio": 100, "baseRadius": 0.003, "density": 1800.0},
+            ],
+        }
+    }
+    with pytest.warns(UserWarning, match="interactionMatrix.pairs is omitted"):
+        _, params_fb = build_preset_and_params_from_dict(proj_fallback)
+    assert params_fb.interaction_matrix.particle_pairs[0].sliding_friction == pytest.approx(0.28)
+    assert params_fb.interaction_matrix.particle_pairs[0].restitution == pytest.approx(0.62)
+    assert params_fb.interaction_matrix.particle_pairs[0].rolling_friction == pytest.approx(0.03)
+    assert params_fb.interaction_matrix.particle_pairs[0].rolling_stiffness_ratio == pytest.approx(1.6)
+    assert params_fb.interaction_matrix.particle_pairs[0].rolling_damping_ratio == pytest.approx(0.42)
+    assert params_fb.interaction_matrix.wall_pairs[0].sliding_friction == pytest.approx(0.28)
+
+    # 3) Axial distribution logging via run_with_history & CSV export (Gap 3)
+    from run_study import export_axial_distribution_csv
+
+    p_ax = dem_sim.SimParams()
+    p_ax.gravity = 0.0
+    p_ax.particle_types[0].base_radius = 0.003
+    p_ax.particle_types[0].density = 1800.0
+    pr_ax = dem_sim.PresetDefinition()
+    pr_ax.bounds.min_x, pr_ax.bounds.max_x = -0.05, 0.05
+    pr_ax.bounds.min_y, pr_ax.bounds.max_y = -0.05, 0.05
+    pr_ax.bounds.min_z, pr_ax.bounds.max_z = -0.05, 0.05
+    solver = dem_sim.DEMSolver(pr_ax, p_ax)
+    solver.spawn_particle(0.0, 0.0, -0.02, 0)
+    solver.spawn_particle(0.0, 0.0, 0.035, 0)
+    solver.spawn_particle(0.0, 0.0, 0.042, 0)
+    rows = run_with_history(
+        solver,
+        p_ax,
+        total_time_s=0.01,
+        sample_dt_s=0.01,
+        axial_config={
+            "axis": "z",
+            "num_bins": 5,
+            "axis_min_m": -0.05,
+            "axis_max_m": 0.05,
+            "dead_end_length_m": 0.02,
+            "dead_end_is_max": True,
+            "dead_end_volume_m3": 1.0e-4,
+            "split_coord_m": 0.0,
+        },
+    )
+    assert len(rows) == 1
+    assert rows[0]["axial_left_count"] == 1
+    assert rows[0]["axial_right_count"] == 2
+    assert rows[0]["dead_end_count"] == 2
+    assert rows[0]["dead_end_packing_fraction"] > 0.0
+
+    snap = solver.compute_axial_distribution(
+        axis=dem_sim.GateAxis.Z, num_bins=5, axis_min_m=-0.05, axis_max_m=0.05
+    )
+    axial_csv = tmp_path / "axial.csv"
+    export_axial_distribution_csv(snap, str(axial_csv))
+    assert axial_csv.exists()
+    assert "count_fraction" in axial_csv.read_text(encoding="utf-8-sig")
+

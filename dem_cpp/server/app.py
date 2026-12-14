@@ -573,6 +573,8 @@ class SimulationManager:
             "vtpSeriesCount": len(pvd_p),
             "meshSha256": mesh_sha256,
             "gravity": float(params.gravity),
+            "initialRotationAngleDeg": float(getattr(params, "initial_rotation_angle_deg", 0.0)),
+            "wallMaterialsCount": len(params.interaction_matrix.wall_materials),
             **(
                 {
                     "initialFill": {
