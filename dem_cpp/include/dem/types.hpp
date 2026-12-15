@@ -261,7 +261,7 @@ struct SettlingConfig {
   double max_settling_time_s = 1.5;
   double min_settling_time_s = 0.25;
   double velocity_threshold_m_s = 0.015;
-  double ke_per_particle_tol_j = 1e-7;
+  double ke_per_particle_tol_j = 0.0; // <=0: auto mass-proportional (0.5 * mean_mass * v_thr^2)
   double settling_air_drag = 2.0;
   double ramp_up_time_s = 0.05;
 };
@@ -442,6 +442,8 @@ struct SolverDiagnostics {
   double rayleigh_dt_min = 0.0;
   double dt_sub_used = 0.0;
   int last_substeps = 0;
+  bool max_substeps_hit = false;
+  int64_t max_substeps_hit_count = 0;
   double max_overlap_ratio = 0.0;
   int64_t mesh_edge_dedup_count = 0;
   StabilityStatus stability = StabilityStatus::Stable;

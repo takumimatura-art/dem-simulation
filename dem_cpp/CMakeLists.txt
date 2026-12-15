@@ -86,6 +86,7 @@ add_executable(dem_tests
   tests/test_mesh_bvh.cpp
   tests/test_tracker_and_sealing.cpp
   tests/test_solver_accuracy.cpp
+  tests/test_scale_fixes.cpp
 )
 target_link_libraries(dem_tests PRIVATE dem_core GTest::gtest_main)
 if(OpenMP_CXX_FOUND)

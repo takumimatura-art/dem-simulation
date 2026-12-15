@@ -419,6 +419,8 @@ PYBIND11_MODULE(dem_sim, m) {
       .def_readonly("rayleigh_dt_min", &SolverDiagnostics::rayleigh_dt_min)
       .def_readonly("dt_sub_used", &SolverDiagnostics::dt_sub_used)
       .def_readonly("last_substeps", &SolverDiagnostics::last_substeps)
+      .def_readonly("max_substeps_hit", &SolverDiagnostics::max_substeps_hit)
+      .def_readonly("max_substeps_hit_count", &SolverDiagnostics::max_substeps_hit_count)
       .def_readonly("max_overlap_ratio", &SolverDiagnostics::max_overlap_ratio)
       .def_readonly("mesh_edge_dedup_count", &SolverDiagnostics::mesh_edge_dedup_count)
       .def_readonly("stability", &SolverDiagnostics::stability);

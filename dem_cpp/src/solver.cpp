@@ -24,7 +24,9 @@ namespace dem {
 
 namespace {
 
-constexpr double BOUND_MARGIN = 0.5;
+constexpr double BOUND_MARGIN_RATIO = 0.5;
+constexpr double BOUND_MARGIN_MIN = 0.05;
+constexpr double BOUND_MARGIN_MAX = 0.5;
 constexpr double MIN_SPATIAL_CELL = 0.002;
 constexpr int PAIR_MATRIX_INDEX[3][3] = {{0, 1, 2}, {1, 4, 5}, {2, 5, 8}};
 
@@ -1429,9 +1431,11 @@ void DEMSolver::swap_particle(int dst, int src) {
 
 void DEMSolver::remove_out_of_bounds() {
   const auto& b = preset_.bounds;
-  const double min_x = b.min_x - BOUND_MARGIN, max_x = b.max_x + BOUND_MARGIN;
-  const double min_y = b.min_y - BOUND_MARGIN, max_y = b.max_y + BOUND_MARGIN;
-  const double min_z = b.min_z - BOUND_MARGIN, max_z = b.max_z + BOUND_MARGIN;
+  const double max_extent = std::max({b.max_x - b.min_x, b.max_y - b.min_y, b.max_z - b.min_z});
+  const double margin = std::clamp(max_extent * BOUND_MARGIN_RATIO, BOUND_MARGIN_MIN, BOUND_MARGIN_MAX);
+  const double min_x = b.min_x - margin, max_x = b.max_x + margin;
+  const double min_y = b.min_y - margin, max_y = b.max_y + margin;
+  const double min_z = b.min_z - margin, max_z = b.max_z + margin;
 
   bool removed = false;
   int i = 0;
@@ -2969,6 +2973,11 @@ SimStats DEMSolver::step(double frame_dt, const SimParams& params) {
   const int needed = std::max(1, static_cast<int>(std::ceil(frame_dt / target_dt_sub)));
   const int substeps = std::clamp(needed, 1, max_sub);
   const double dt_sub = (needed <= max_sub) ? (frame_dt / substeps) : target_dt_sub;
+  const bool hit_cap = (needed > max_sub);
+  diag_.max_substeps_hit = hit_cap;
+  if (hit_cap) {
+    ++diag_.max_substeps_hit_count;
+  }
 
   return step_substeps(substeps, dt_sub, params_);
 }
@@ -3047,17 +3056,23 @@ SimStats DEMSolver::step_substeps(int num_substeps, double dt_sub, const SimPara
             if (n == 0) {
               converged = true;
             } else {
-              double sum_v2 = 0.0, sum_ke = 0.0;
+              double sum_v2 = 0.0, sum_ke = 0.0, sum_mass = 0.0;
               for (int i = 0; i < n; ++i) {
                 const double v2 = buf_.vx[i] * buf_.vx[i] + buf_.vy[i] * buf_.vy[i] + buf_.vz[i] * buf_.vz[i];
                 const double w2 = buf_.wx[i] * buf_.wx[i] + buf_.wy[i] * buf_.wy[i] + buf_.wz[i] * buf_.wz[i];
                 sum_v2 += v2;
                 sum_ke += 0.5 * buf_.mass[i] * v2 + 0.5 * (1.0 / buf_.inv_inertia[i]) * w2;
+            sum_mass += buf_.mass[i];
+                sum_mass += buf_.mass[i];
               }
               const double v_rms = std::sqrt(sum_v2 / n);
               const double mean_ke = sum_ke / n;
-              if (v_rms <= params_.settling.velocity_threshold_m_s ||
-                  mean_ke <= params_.settling.ke_per_particle_tol_j) {
+              const double mean_mass = sum_mass / n;
+              const double v_thr = params_.settling.velocity_threshold_m_s;
+              const double ke_tol = (params_.settling.ke_per_particle_tol_j > 0.0)
+                                        ? params_.settling.ke_per_particle_tol_j
+                                        : (0.5 * mean_mass * v_thr * v_thr);
+              if (v_rms <= v_thr && mean_ke <= ke_tol) {
                 converged = true;
               }
             }
@@ -3078,7 +3093,7 @@ SimStats DEMSolver::step_substeps(int num_substeps, double dt_sub, const SimPara
         if (n == 0) {
           converged = true;
         } else {
-          double sum_v2 = 0.0, sum_ke = 0.0;
+          double sum_v2 = 0.0, sum_ke = 0.0, sum_mass = 0.0;
           for (int i = 0; i < n; ++i) {
             const double v2 = buf_.vx[i] * buf_.vx[i] + buf_.vy[i] * buf_.vy[i] + buf_.vz[i] * buf_.vz[i];
             const double w2 = buf_.wx[i] * buf_.wx[i] + buf_.wy[i] * buf_.wy[i] + buf_.wz[i] * buf_.wz[i];
@@ -3087,8 +3102,12 @@ SimStats DEMSolver::step_substeps(int num_substeps, double dt_sub, const SimPara
           }
           const double v_rms = std::sqrt(sum_v2 / n);
           const double mean_ke = sum_ke / n;
-          if (v_rms <= params_.settling.velocity_threshold_m_s ||
-              mean_ke <= params_.settling.ke_per_particle_tol_j) {
+          const double mean_mass = sum_mass / n;
+          const double v_thr = params_.settling.velocity_threshold_m_s;
+          const double ke_tol = (params_.settling.ke_per_particle_tol_j > 0.0)
+                                    ? params_.settling.ke_per_particle_tol_j
+                                    : (0.5 * mean_mass * v_thr * v_thr);
+          if (v_rms <= v_thr && mean_ke <= ke_tol) {
             converged = true;
           }
         }

@@ -116,6 +116,8 @@ def serialize_stats(st: dem_sim.SimStats, em: dem_sim.EnergyMomentumStats, mt: d
             "dtSubUsed": float(diag.dt_sub_used),
             "rayleighDtMin": float(diag.rayleigh_dt_min),
             "lastSubsteps": int(diag.last_substeps),
+            "maxSubstepsHit": bool(getattr(diag, "max_substeps_hit", False)),
+            "maxSubstepsHitCount": int(getattr(diag, "max_substeps_hit_count", 0)),
             "maxOverlapRatio": float(diag.max_overlap_ratio),
             "meshEdgeDedupCount": int(diag.mesh_edge_dedup_count),
             "particlePairOverflows": int(diag.particle_pair_overflows),
@@ -716,7 +718,10 @@ class SimulationManager:
         vtp_interval_s: float = 0.0,
         vtp_series_dir: Optional[str] = None,
     ) -> Dict[str, Any]:
-        n_steps = max(1, int(math.ceil(segment_time_s / step_dt_s)))
+        start_sim_time = float(solver.get_stats().sim_time)
+        target_sim_time = start_sim_time + max(0.0, segment_time_s)
+        est_steps = max(1, int(math.ceil(segment_time_s / step_dt_s)))
+        max_iters = max(1000, est_steps * 50)
         min_ws_interval = 1.0 / progress_hz
         last_ws_sent = 0.0
         sample_every = max(1, int(round(0.05 / step_dt_s)))
@@ -726,7 +731,12 @@ class SimulationManager:
         if vtp_interval_s > 0.0 and vtp_series_dir:
             os.makedirs(vtp_series_dir, exist_ok=True)
 
-        for idx in range(n_steps):
+        current_sim_time = start_sim_time
+        idx = 0
+        while idx < max_iters:
+            remaining_s = target_sim_time - current_sim_time
+            if remaining_s <= 1e-9:
+                break
             if self._stop_event.is_set():
                 break
             while self._pause_event.is_set() and not self._stop_event.is_set():
@@ -734,15 +744,17 @@ class SimulationManager:
             if self._stop_event.is_set():
                 break
 
-            dt_now = min(step_dt_s, max(1e-6, segment_time_s - idx * step_dt_s))
+            dt_now = min(step_dt_s, max(1e-6, remaining_s))
             st = solver.step(dt_now, params)
+            current_sim_time = float(st.sim_time)
+            is_done = (target_sim_time - current_sim_time) <= 1e-9 or (idx + 1 >= max_iters)
             now = time.monotonic()
-            is_sample = ((idx + 1) % sample_every == 0) or (idx == n_steps - 1)
-            should_ws = (now - last_ws_sent >= min_ws_interval) or (idx == n_steps - 1)
+            is_sample = ((idx + 1) % sample_every == 0) or is_done
+            should_ws = (now - last_ws_sent >= min_ws_interval) or is_done
 
             if vtp_interval_s > 0.0 and vtp_series_dir:
-                sim_t_now = float(st.sim_time)
-                if sim_t_now >= next_vtp_t - 1e-9 or idx == n_steps - 1:
+                sim_t_now = current_sim_time
+                if sim_t_now >= next_vtp_t - 1e-9 or is_done:
                     p_rel = f"vtp_series/particles_{vtp_frame_idx:04d}.vtp"
                     m_rel = f"vtp_series/mesh_{vtp_frame_idx:04d}.vtp"
                     solver.export_particles_vtp(os.path.join(os.path.dirname(vtp_series_dir), p_rel))
@@ -762,7 +774,8 @@ class SimulationManager:
                 frame_bytes = solver.pack_compact_frame(max_render_particles)
                 last_stats_dict = stats_dict
 
-                prog = min(1.0, progress_base + progress_span * ((idx + 1) / n_steps))
+                seg_frac = min(1.0, max(0.0, (current_sim_time - start_sim_time) / max(1e-9, segment_time_s)))
+                prog = min(1.0, progress_base + progress_span * seg_frac)
                 with self._lock:
                     self.wall_elapsed_s = now - wall_start
                     self.sim_time = float(st.sim_time)
@@ -778,6 +791,7 @@ class SimulationManager:
                 if should_ws:
                     last_ws_sent = now
                     self._schedule_broadcast(self.status_payload(include_series=False), frame_bytes)
+            idx += 1
 
         self._capture_final_outputs(solver)
         if last_stats_dict is None:
