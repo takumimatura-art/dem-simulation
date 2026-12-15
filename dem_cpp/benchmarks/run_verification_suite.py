@@ -2,13 +2,14 @@
 """Quantitative Phase-1 Verification & Benchmark Suite for the C++20 DEM Solver.
 
 Reference particle scale matches 5 mm plastic beads (R = 2.5 mm, rho = 1100 kg/m^3).
-Generates 6 CSV benchmark datasets and a summary `verification_report.md`:
+Generates 7 CSV benchmark datasets and a summary `verification_report.md`:
   01_normal_impact.csv
   02_oblique_impact.csv
   03_incline_and_rolling.csv
   04_timestep_convergence.csv
   05_rotating_mesh_verification.csv
   06_soft_sphere_sensitivity.csv
+  07_two_sphere_collision.csv
 """
 
 from __future__ import annotations
@@ -706,6 +707,255 @@ def run_benchmark_6_soft_sphere_sensitivity(quick: bool = False) -> List[Dict[st
     return rows
 
 
+
+def make_open_preset() -> dem_sim.PresetDefinition:
+    """Empty zero-gravity domain (no walls) for free two-sphere collisions."""
+    preset = dem_sim.PresetDefinition()
+    preset.id = dem_sim.PresetId.CustomMesh
+    b = dem_sim.DomainBounds3D()
+    b.min_x, b.max_x = -0.5, 0.5
+    b.min_y, b.max_y = -0.5, 0.5
+    b.min_z, b.max_z = -0.5, 0.5
+    preset.bounds = b
+    return preset
+
+
+# (radius [m], density [kg/m^3], Young's modulus [Pa], Poisson ratio)
+SphereSpec = Tuple[float, float, float, float]
+
+
+def configure_particle_types(params: dem_sim.SimParams, specs: Sequence[SphereSpec]) -> dem_sim.SimParams:
+    ptypes = list(params.particle_types)
+    for idx in range(len(ptypes)):
+        if idx < len(specs):
+            radius, density, youngs, nu = specs[idx]
+            ptypes[idx].enabled = True
+            ptypes[idx].base_radius = radius
+            ptypes[idx].density = density
+            ptypes[idx].youngs_modulus = youngs
+            ptypes[idx].poisson_ratio = nu
+            ptypes[idx].psd_mode = dem_sim.ParticleDistType.Fixed
+        else:
+            ptypes[idx].enabled = False
+    params.particle_types = ptypes
+    return params
+
+
+def hertz_two_sphere_theory(
+    spec1: SphereSpec, spec2: SphereSpec, v_rel: float
+) -> Dict[str, float]:
+    """Elastic Hertz theory for a head-on two-sphere collision.
+
+    delta_max = [15 m* v_rel^2 / (16 E* sqrt(R*))]^(2/5)
+    F_n,max   = (4/3) E* sqrt(R*) delta_max^(3/2)
+    t_c       = 2.9432 delta_max / v_rel
+    with reduced mass m*, reduced radius R* and effective modulus E*.
+    """
+    r1, rho1, e1, nu1 = spec1
+    r2, rho2, e2, nu2 = spec2
+    m1 = (4.0 / 3.0) * math.pi * r1 ** 3 * rho1
+    m2 = (4.0 / 3.0) * math.pi * r2 ** 3 * rho2
+    m_eff = m1 * m2 / (m1 + m2)
+    r_eff = r1 * r2 / (r1 + r2)
+    e_star = effective_youngs(e1, nu1, e2, nu2)
+    delta_max = ((15.0 * m_eff * v_rel * v_rel) / (16.0 * e_star * math.sqrt(r_eff))) ** 0.4
+    fn_max = (4.0 / 3.0) * e_star * math.sqrt(r_eff) * delta_max ** 1.5
+    tc = 2.9432 * delta_max / v_rel
+    return {
+        "m1": m1,
+        "m2": m2,
+        "m_eff": m_eff,
+        "r_eff": r_eff,
+        "e_star": e_star,
+        "delta_max": delta_max,
+        "fn_max": fn_max,
+        "tc": tc,
+    }
+
+
+def _run_two_sphere(
+    specs: Sequence[SphereSpec],
+    vel1: Tuple[float, float],
+    vel2: Tuple[float, float],
+    restitution: float,
+    mu_s: float,
+    dt_sub: float,
+    tc_theory: float,
+) -> Dict[str, Any]:
+    """Spawn two spheres just out of contact on the x axis and collide them.
+
+    Centres start on the x axis, so the contact normal is (to within the
+    sub-micrometre approach drift) the x direction.  Returns peak overlap,
+    peak contact-force magnitude, contact duration, outgoing relative
+    velocity, spins and the linear-momentum error.
+    """
+    params = configure_particle_types(
+        make_base_params(
+            gravity=0.0,
+            restitution=restitution,
+            mu_s=mu_s,
+            mu_r=0.0,
+            dt_sub=dt_sub,
+        ),
+        specs,
+    )
+    solver = dem_sim.DEMSolver(make_open_preset(), params, 16)
+    r1, r2 = specs[0][0], specs[1][0]
+    gap = 2.0e-6
+    type2 = 1 if len(specs) > 1 else 0
+    solver.spawn_particle(-(r1 + 0.5 * gap), 0.0, 0.0, 0, vel1[0], vel1[1], 0.0)
+    solver.spawn_particle(r2 + 0.5 * gap, 0.0, 0.0, type2, vel2[0], vel2[1], 0.0)
+    p0 = solver.compute_energy_momentum().linear_momentum
+
+    max_overlap = 0.0
+    max_force = 0.0
+    contact_steps = 0
+    entered = False
+    vn_in = vel1[0] - vel2[0]
+    max_steps = int((gap / max(abs(vn_in), 1e-9) + 3.0 * tc_theory) / dt_sub) + 100
+    for _ in range(max_steps):
+        solver.step_substeps(1, dt_sub, params)
+        pos = solver.get_positions()
+        dist = math.dist(pos[0], pos[1])
+        overlap = r1 + r2 - dist
+        max_force = max(max_force, float(np.max(solver.get_contact_forces())))
+        if overlap > 0.0:
+            entered = True
+            contact_steps += 1
+            max_overlap = max(max_overlap, overlap)
+        elif entered:
+            break
+
+    vel = solver.get_velocities()
+    ang = solver.get_angular_velocities()
+    p1 = solver.compute_energy_momentum().linear_momentum
+    momentum_err = math.sqrt(
+        (p1.x - p0.x) ** 2 + (p1.y - p0.y) ** 2 + (p1.z - p0.z) ** 2
+    )
+    return {
+        "max_overlap": max_overlap,
+        "max_force": max_force,
+        "tc_sim": contact_steps * dt_sub,
+        "v_rel_out": (float(vel[0, 0] - vel[1, 0]), float(vel[0, 1] - vel[1, 1])),
+        "omega_z": (float(ang[0, 2]), float(ang[1, 2])),
+        "momentum_err": momentum_err,
+    }
+
+
+def _pct_err(sim: float, theory: float) -> float:
+    return round(100.0 * (sim - theory) / theory, 4) if theory != 0.0 else 0.0
+
+
+def run_benchmark_7_two_sphere_collision() -> List[Dict[str, Any]]:
+    """Two-sphere collision verification against Hertz / Coulomb theory.
+
+    7A: equal 5 mm beads (R = 2.5 mm, rho = 1100, E = 1e7 Pa), head-on at
+        v_rel = 1.0 m/s for e = 0.4 ... 0.999.  delta_max / F_n,max / t_c are
+        compared with the *elastic* Hertz solution, so at low e the viscous
+        (restitution) damping is expected to reduce delta_max and F_n,max and
+        lengthen t_c; e_sim and momentum conservation are the checks there.
+    7B: unequal spheres (R1 = 2.5 mm rho = 1100 E = 1e7 Pa;
+        R2 = 4.0 mm rho = 2500 E = 2e7 Pa), head-on, e = 0.999 and 0.8.
+    7C: equal beads at glass-like stiffness (E = 70 GPa), oblique impact with
+        fixed normal relative velocity v_n = 0.5 m/s, e = 0.80, mu_s = 0.30,
+        incidence angle theta = 15 ... 80 deg from the contact normal.
+        Gross-sliding (Coulomb impulse) theory for two equal spheres:
+            v_t,out = v_t,in - mu_s (1 + e) v_n
+            |omega| = 5 mu_s (1 + e) v_n / (4 R)
+        which applies once the contact slips throughout; at small theta the
+        contact sticks / microslips and spin falls below that prediction.
+    """
+    rows: List[Dict[str, Any]] = []
+    bead: SphereSpec = (BEAD_RADIUS, BEAD_DENSITY, BEAD_E, BEAD_NU)
+
+    def head_on_row(subtest: str, specs: Sequence[SphereSpec], v_rel: float, e_target: float) -> Dict[str, Any]:
+        theory = hertz_two_sphere_theory(specs[0], specs[1], v_rel)
+        dt_sub = theory["tc"] / 2000.0
+        m1, m2 = theory["m1"], theory["m2"]
+        # Centre-of-mass frame so total momentum starts at (near) zero.
+        vel1 = (v_rel * m2 / (m1 + m2), 0.0)
+        vel2 = (-v_rel * m1 / (m1 + m2), 0.0)
+        res = _run_two_sphere(specs, vel1, vel2, e_target, 0.0, dt_sub, theory["tc"])
+        e_sim = -res["v_rel_out"][0] / v_rel
+        return {
+            "subtest": subtest,
+            "e_target": e_target,
+            "theta_deg": "",
+            "v_rel_in_m_s": v_rel,
+            "vn_in_m_s": v_rel,
+            "vt_in_m_s": 0.0,
+            "delta_max_sim_mm": round(res["max_overlap"] * 1e3, 6),
+            "delta_max_hertz_mm": round(theory["delta_max"] * 1e3, 6),
+            "delta_err_pct": _pct_err(res["max_overlap"], theory["delta_max"]),
+            "fn_max_sim_n": round(res["max_force"], 6),
+            "fn_max_hertz_n": round(theory["fn_max"], 6),
+            "fn_err_pct": _pct_err(res["max_force"], theory["fn_max"]),
+            "tc_sim_us": round(res["tc_sim"] * 1e6, 3),
+            "tc_hertz_us": round(theory["tc"] * 1e6, 3),
+            "tc_err_pct": _pct_err(res["tc_sim"], theory["tc"]),
+            "e_sim": round(e_sim, 6),
+            "vt_out_m_s": "",
+            "vt_out_gross_theory_m_s": "",
+            "omega_sim_rad_s": "",
+            "omega_gross_theory_rad_s": "",
+            "momentum_err_kg_m_s": f"{res['momentum_err']:.3e}",
+            "regime": "head_on",
+        }
+
+    # 7A: equal beads, restitution sweep.
+    for e_target in [0.4, 0.6, 0.8, 0.95, 0.999]:
+        rows.append(head_on_row("7A_equal_head_on", [bead, bead], 1.0, e_target))
+
+    # 7B: unequal mass / radius / stiffness.
+    big: SphereSpec = (0.0040, 2500.0, 2.0e7, BEAD_NU)
+    for e_target in [0.999, 0.8]:
+        rows.append(head_on_row("7B_unequal_head_on", [bead, big], 1.0, e_target))
+
+    # 7C: oblique impact at E = 70 GPa, gross-sliding comparison.
+    glass: SphereSpec = (BEAD_RADIUS, BEAD_DENSITY, 70.0e9, BEAD_NU)
+    e_val, mu_s, vn = 0.80, 0.30, 0.50
+    theory = hertz_two_sphere_theory(glass, glass, vn)
+    dt_sub = theory["tc"] / 2000.0
+    omega_gross = 5.0 * mu_s * (1.0 + e_val) * vn / (4.0 * BEAD_RADIUS)
+    for theta_deg in [15.0, 30.0, 45.0, 60.0, 70.0, 80.0]:
+        vt = vn * math.tan(math.radians(theta_deg))
+        vel1 = (0.5 * vn, 0.5 * vt)
+        vel2 = (-0.5 * vn, -0.5 * vt)
+        res = _run_two_sphere([glass, glass], vel1, vel2, e_val, mu_s, dt_sub, theory["tc"])
+        vt_out = res["v_rel_out"][1]
+        vt_gross = vt - mu_s * (1.0 + e_val) * vn
+        omega_sim = 0.5 * (abs(res["omega_z"][0]) + abs(res["omega_z"][1]))
+        # Gross sliding once spin reaches the Coulomb-impulse prediction.
+        regime = "gross_sliding" if omega_sim >= 0.95 * omega_gross else "sticking_microslip"
+        rows.append(
+            {
+                "subtest": "7C_oblique",
+                "e_target": e_val,
+                "theta_deg": theta_deg,
+                "v_rel_in_m_s": round(math.hypot(vn, vt), 6),
+                "vn_in_m_s": vn,
+                "vt_in_m_s": round(vt, 6),
+                "delta_max_sim_mm": round(res["max_overlap"] * 1e3, 6),
+                "delta_max_hertz_mm": round(theory["delta_max"] * 1e3, 6),
+                "delta_err_pct": _pct_err(res["max_overlap"], theory["delta_max"]),
+                "fn_max_sim_n": "",
+                "fn_max_hertz_n": "",
+                "fn_err_pct": "",
+                "tc_sim_us": round(res["tc_sim"] * 1e6, 3),
+                "tc_hertz_us": round(theory["tc"] * 1e6, 3),
+                "tc_err_pct": _pct_err(res["tc_sim"], theory["tc"]),
+                "e_sim": round(-res["v_rel_out"][0] / vn, 6),
+                "vt_out_m_s": round(vt_out, 6),
+                "vt_out_gross_theory_m_s": round(vt_gross, 6),
+                "omega_sim_rad_s": round(omega_sim, 3),
+                "omega_gross_theory_rad_s": round(omega_gross, 3),
+                "momentum_err_kg_m_s": f"{res['momentum_err']:.3e}",
+                "regime": regime,
+            }
+        )
+    return rows
+
+
 def write_markdown_report(
     out_dir: Path,
     b1: List[Dict[str, Any]],
@@ -714,6 +964,7 @@ def write_markdown_report(
     b4: List[Dict[str, Any]],
     b5: List[Dict[str, Any]],
     b6: List[Dict[str, Any]],
+    b7: List[Dict[str, Any]],
     elapsed_s: float,
 ) -> None:
     lines: List[str] = [
@@ -804,6 +1055,44 @@ def write_markdown_report(
             f"| {r['youngs_modulus_pa']} | {r['dt_over_dt_rayleigh']} | {r['dt_sub_us']} | {r['dynamic_repose_deg']} ± {r['repose_std_deg']} | {r['mean_torque_nm']} | {r['max_overlap_pct']} |"
         )
 
+    lines.extend(
+        [
+            "",
+            "## 7. Two-Sphere Collision (`07_two_sphere_collision.csv`)",
+            "",
+            "### 7A/7B Head-on collision vs elastic Hertz theory",
+            "",
+            "| Subtest | $e_{\\text{target}}$ | $e_{\\text{sim}}$ | $\\delta_{\\max,\\text{sim}}$ (mm) | $\\delta_{\\max,\\text{Hertz}}$ (mm) | $\\delta$ Err | $F_{n,\\max,\\text{sim}}$ (N) | $F_{n,\\max,\\text{Hertz}}$ (N) | $F_n$ Err | $t_{c,\\text{sim}}$ (us) | $t_{c,\\text{Hertz}}$ (us) | $t_c$ Err | $|\\Delta p|$ (kg·m/s) |",
+            "|:---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|",
+        ]
+    )
+    for r in b7:
+        if r["subtest"] == "7C_oblique":
+            continue
+        lines.append(
+            f"| {r['subtest']} | {r['e_target']} | {r['e_sim']:.4f} | {r['delta_max_sim_mm']:.4f} | {r['delta_max_hertz_mm']:.4f} | {r['delta_err_pct']:+.2f}% | {r['fn_max_sim_n']:.4f} | {r['fn_max_hertz_n']:.4f} | {r['fn_err_pct']:+.2f}% | {r['tc_sim_us']:.1f} | {r['tc_hertz_us']:.1f} | {r['tc_err_pct']:+.2f}% | {r['momentum_err_kg_m_s']} |"
+        )
+    lines.extend(
+        [
+            "",
+            "Note: $\\delta_{\\max}$ / $F_{n,\\max}$ / $t_c$ theory values are the *elastic* Hertz solution. "
+            "At low restitution the viscous damping that produces $e < 1$ necessarily reduces peak overlap and "
+            "peak force and lengthens contact, so growing deviation from the elastic values as $e$ decreases is "
+            "expected model behaviour, not an error; $e_{\\text{sim}}$ and momentum conservation are the checks there.",
+            "",
+            "### 7C Oblique collision vs gross-sliding Coulomb theory ($E = 70$ GPa, $e = 0.80$, $\\mu_s = 0.30$, $v_n = 0.5$ m/s)",
+            "",
+            "| $\\theta$ (deg) | $v_{t,\\text{in}}$ (m/s) | $v_{t,\\text{out}}$ (m/s) | $v_{t,\\text{out,gross}}$ (m/s) | $\\omega_{\\text{sim}}$ (rad/s) | $\\omega_{\\text{gross}}$ (rad/s) | $e_{n,\\text{sim}}$ | Regime |",
+            "|---:|---:|---:|---:|---:|---:|---:|:---|",
+        ]
+    )
+    for r in b7:
+        if r["subtest"] != "7C_oblique":
+            continue
+        lines.append(
+            f"| {r['theta_deg']:.0f} | {r['vt_in_m_s']:.4f} | {r['vt_out_m_s']:.4f} | {r['vt_out_gross_theory_m_s']:.4f} | {r['omega_sim_rad_s']:.2f} | {r['omega_gross_theory_rad_s']:.2f} | {r['e_sim']:.4f} | {r['regime']} |"
+        )
+
     with open(out_dir / "verification_report.md", "w", encoding="utf-8") as f:
         f.write("\n".join(lines) + "\n")
 
@@ -817,6 +1106,7 @@ def run_suite(out_dir: Path, quick: bool = False) -> Dict[str, List[Dict[str, An
     b4 = run_benchmark_4_timestep_convergence()
     b5 = run_benchmark_5_rotating_mesh(quick=quick)
     b6 = run_benchmark_6_soft_sphere_sensitivity(quick=quick)
+    b7 = run_benchmark_7_two_sphere_collision()
     elapsed = time.monotonic() - t0
 
     write_csv(out_dir / "01_normal_impact.csv", b1)
@@ -825,7 +1115,8 @@ def run_suite(out_dir: Path, quick: bool = False) -> Dict[str, List[Dict[str, An
     write_csv(out_dir / "04_timestep_convergence.csv", b4)
     write_csv(out_dir / "05_rotating_mesh_verification.csv", b5)
     write_csv(out_dir / "06_soft_sphere_sensitivity.csv", b6)
-    write_markdown_report(out_dir, b1, b2, b3, b4, b5, b6, elapsed)
+    write_csv(out_dir / "07_two_sphere_collision.csv", b7)
+    write_markdown_report(out_dir, b1, b2, b3, b4, b5, b6, b7, elapsed)
 
     return {
         "b1": b1,
@@ -834,6 +1125,7 @@ def run_suite(out_dir: Path, quick: bool = False) -> Dict[str, List[Dict[str, An
         "b4": b4,
         "b5": b5,
         "b6": b6,
+        "b7": b7,
     }
 
 
