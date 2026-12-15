@@ -7,6 +7,7 @@ import io
 import json
 import os
 import struct
+import sys
 import warnings
 import xml.etree.ElementTree as ET
 import zipfile
@@ -116,6 +117,14 @@ def _parse_3mf_bytes_raw(
         if not model_files:
             raise ValueError(f"No .model file inside 3MF: {name}")
         root = ET.fromstring(zf.read(model_files[0]))
+        cad_unit = root.attrib.get("unit")
+        if cad_unit and cad_unit.lower() not in ("millimeter", "millimetre", "mm"):
+            # Suggestion only: never auto-convert, the declared unit may be wrong.
+            _unit_warning(
+                f"3MF declares unit={cad_unit!r}, not millimeter. Coordinates "
+                "are interpreted per customMesh scale settings; verify the "
+                "physical dimensions before running."
+            )
         ns = {"m": "http://schemas.microsoft.com/3dmanufacturing/core/2015/02"}
         objects = root.findall(".//m:resources/m:object", ns)
         if not objects:
@@ -194,9 +203,15 @@ def _resolve_unit_scale_factor(
     max_dim: float,
     target_max_span: float,
     user_scale: float,
+    mm_per_unit: Optional[float] = None,
 ) -> float:
     if scale_mode != "real-mm":
         return (target_max_span / max(1e-9, max_dim)) * user_scale
+    # Precedence (shared with threeMFLoader.ts): an explicit positive
+    # mmPerUnit is authoritative; unitConversion is a preset/display label
+    # and only fills in when mmPerUnit is absent.
+    if mm_per_unit is not None and mm_per_unit > 0:
+        return (1.0 / mm_per_unit) * user_scale
 
     resolved = unit_conv or ("100mm-per-unit" if max_dim >= 25.0 else "raw-1to1")
     if resolved in ("100mm-per-unit", "100mm"):
@@ -208,12 +223,87 @@ def _resolve_unit_scale_factor(
     return base_factor * user_scale
 
 
+def _unit_warning(message: str) -> None:
+    warnings.warn(message, UserWarning, stacklevel=3)
+    print(f"[DEM][unit] WARNING: {message}", file=sys.stderr, flush=True)
+
+
+def _check_unit_metadata(cm: dict, *, raw_cad: bool) -> Tuple[str, Optional[str], bool, Optional[float]]:
+    """Validate CAD unit metadata; warn instead of silently rescaling.
+
+    Returns (scale_mode, unit_conversion, legacy_fallback, mm_per_unit).
+    Missing keys keep
+    the legacy interpretation (auto / old real-mm conversion) so old saved
+    files reproduce at their original scale, but always with a warning.
+    """
+    has_schema = isinstance(cm.get("unitSchemaVersion"), (int, float)) and float(cm["unitSchemaVersion"]) >= 2
+    scale_mode_raw = cm.get("scaleMode")
+    unit_conv = cm.get("unitConversion")
+    mm_per_unit = cm.get("mmPerUnit")
+    legacy = bool(cm.get("legacyUnitFallback")) or (
+        not has_schema
+        and (scale_mode_raw is None or (scale_mode_raw == "real-mm" and unit_conv is None and mm_per_unit is None))
+    )
+    if scale_mode_raw is None:
+        _unit_warning(
+            "customMesh.scaleMode is missing; interpreting CAD with the legacy "
+            "auto-fit scale (max span -> 7.2 internal units), NOT SI real size. "
+            "Re-save from the Web UI or set scaleMode='real-mm', "
+            "unitConversion='1000mm-per-m', mmPerUnit=1000 for real size."
+        )
+        scale_mode = "auto"
+    else:
+        scale_mode = str(scale_mode_raw)
+    if scale_mode == "real-mm" and unit_conv is None and mm_per_unit is None:
+        _unit_warning(
+            "customMesh.unitConversion/mmPerUnit are missing for real-mm mode; "
+            "using the legacy conversion (100mm-per-unit, or raw-1to1 for small "
+            "models), which is NOT SI real size."
+        )
+    if mm_per_unit is not None:
+        try:
+            mm_val = float(mm_per_unit)
+        except (TypeError, ValueError):
+            mm_val = 0.0
+        expected = {"100mm-per-unit": 100.0, "1000mm-per-m": 1000.0, "raw-1to1": 1.0}.get(str(unit_conv))
+        if expected is not None and mm_val > 0 and abs(mm_val - expected) > 1e-6:
+            _unit_warning(
+                f"customMesh.mmPerUnit={mm_val} disagrees with "
+                f"unitConversion={unit_conv} (expected {expected}); "
+                "mmPerUnit takes precedence."
+            )
+        if mm_val > 0:
+            unit_conv = {100.0: "100mm-per-unit", 1000.0: "1000mm-per-m", 1.0: "raw-1to1"}.get(
+                mm_val, unit_conv
+            )
+    mm_val_pos = None
+    if mm_per_unit is not None:
+        try:
+            _v = float(mm_per_unit)
+            mm_val_pos = _v if _v > 0 else None
+        except (TypeError, ValueError):
+            mm_val_pos = None
+    is_si = scale_mode == "real-mm" and (
+        mm_val_pos == 1000.0
+        if mm_val_pos is not None
+        else unit_conv in ("1000mm-per-m", "1000mm")
+    )
+    if not is_si:
+        _unit_warning(
+            f"Non-SI CAD scale (scaleMode={scale_mode}, "
+            f"unitConversion={unit_conv}, mmPerUnit={mm_per_unit}): internal "
+            "dimensions do not match real meters, so gravity/Froude number "
+            "differ from the physical apparatus. Use real-mm + 1000mm-per-m "
+            "for apparatus comparison."
+        )
+    return scale_mode, unit_conv, legacy, mm_val_pos
+
+
 def _decode_custom_mesh_parts(
     cm: dict,
 ) -> Tuple[List[dem_sim.MeshPart3D], dem_sim.DomainBounds3D]:
     z_up = bool(cm.get("zUpToYUp", True))
-    scale_mode = str(cm.get("scaleMode", "auto"))
-    unit_conv = cm.get("unitConversion")
+    scale_mode, unit_conv, _legacy, mm_per_unit = _check_unit_metadata(cm, raw_cad=True)
     user_scale = float(cm.get("scale", 1.0))
     target_max_span = float(cm.get("targetMaxSpan", 7.2))
     preserve_origin = bool(cm.get("preserveOrigin", False))
@@ -266,7 +356,7 @@ def _decode_custom_mesh_parts(
     cy = 0.0 if preserve_origin else 0.5 * (p_min_y + p_max_y)
     cz = 0.0 if preserve_origin else 0.5 * (p_min_z + p_max_z)
 
-    uniform_scale = _resolve_unit_scale_factor(scale_mode, unit_conv, max_dim, target_max_span, user_scale)
+    uniform_scale = _resolve_unit_scale_factor(scale_mode, unit_conv, max_dim, target_max_span, user_scale, mm_per_unit)
 
     parts: List[dem_sim.MeshPart3D] = []
     for p_name, is_stat, mat_id, verts in all_chunks:
@@ -287,6 +377,9 @@ def _decode_custom_mesh_parts(
 
 
 def _parse_inline_mesh_parts(raw_parts: List[dict]) -> Tuple[List[dem_sim.MeshPart3D], dem_sim.DomainBounds3D]:
+    # Vertices arrive already converted to internal SI units by the Web UI;
+    # unit metadata on this path is logging/validation only. Never rescale
+    # here (that would double-apply 1/mmPerUnit).
     parts: List[dem_sim.MeshPart3D] = []
     for idx, rp in enumerate(raw_parts):
         mp = dem_sim.MeshPart3D()
@@ -575,6 +668,8 @@ def build_preset_and_params_from_dict(
     cm = data.get("customMesh")
     pg = data.get("presetGeometry")
     if inline_parts and params.preset_id == dem_sim.PresetId.CustomMesh:
+        if isinstance(cm, dict) and cm:
+            _check_unit_metadata(cm, raw_cad=False)
         parts, bounds = _parse_inline_mesh_parts(inline_parts)
         preset = dem_sim.make_custom_mesh_preset(
             str(cm.get("name", "custom")) if isinstance(cm, dict) else "custom",

@@ -33,6 +33,8 @@ import {
   createCustomMeshPreset,
   createInitialSpawnPointsForPreset,
   createInitialZonesForPreset,
+  defaultZoneGeometryForBounds,
+  fitParticleRadiiToMeshSpan,
   getPreset,
   optimizeRotaryReactorSetup,
 } from './physics/presets';
@@ -613,6 +615,14 @@ function bootstrap(): void {
             addFloor: customMeshConfig.addFloor,
             spawnerLocation: customMeshConfig.spawnerLocation,
             rawBuffer: customMeshConfig.rawBuffer,
+            scaleMode: customMeshConfig.scaleMode,
+            unitConversion: customMeshConfig.unitConversion,
+            mmPerUnit: customMeshConfig.mmPerUnit,
+            unitSchemaVersion: customMeshConfig.unitSchemaVersion,
+            legacyUnitFallback: customMeshConfig.legacyUnitFallback,
+            preserveOrigin: customMeshConfig.preserveOrigin,
+            referenceMaxMm: customMeshConfig.referenceMaxMm,
+            partRoles: customMeshConfig.partRoles,
             partMaterials: customMeshConfig.partMaterials,
             materialId: customMeshConfig.materialId,
           }
@@ -703,9 +713,15 @@ function bootstrap(): void {
       name: config.name,
       zUpToYUp: config.zUpToYUp,
       scale: config.scale,
-      scaleMode: config.scaleMode ?? 'auto',
+      scaleMode:
+        config.scaleMode ?? (config.legacyUnitFallback ? 'auto' : 'real-mm'),
       unitConversion: config.unitConversion,
-      preserveOrigin: config.preserveOrigin ?? (config.scaleMode === 'real-mm'),
+      mmPerUnit: config.mmPerUnit,
+      legacyUnitFallback: config.legacyUnitFallback,
+      preserveOrigin:
+        config.preserveOrigin ??
+        ((config.scaleMode ??
+          (config.legacyUnitFallback ? 'auto' : 'real-mm')) === 'real-mm'),
       referenceMaxMm: config.referenceMaxMm,
       partRoles: config.partRoles,
       partMaterials: config.partMaterials,
@@ -765,9 +781,14 @@ function bootstrap(): void {
       scale: cfg.scale,
       addFloor: cfg.addFloor,
       spawnerLocation: cfg.spawnerLocation,
-      scaleMode: cfg.scaleMode ?? 'auto',
+      scaleMode: cfg.scaleMode ?? (cfg.legacyUnitFallback ? 'auto' : 'real-mm'),
       unitConversion: cfg.unitConversion ?? rebuilt.resolvedUnitConversion,
-      preserveOrigin: cfg.preserveOrigin ?? (cfg.scaleMode === 'real-mm'),
+      mmPerUnit: rebuilt.mmPerSimUnit,
+      legacyUnitFallback: cfg.legacyUnitFallback,
+      preserveOrigin:
+        cfg.preserveOrigin ??
+        ((cfg.scaleMode ?? (cfg.legacyUnitFallback ? 'auto' : 'real-mm')) ===
+          'real-mm'),
       mmPerSimUnit: rebuilt.mmPerSimUnit,
       metersPerSimUnit: rebuilt.metersPerSimUnit,
       referenceMaxMm: cfg.referenceMaxMm ?? rebuilt.referenceMaxMm,
@@ -788,7 +809,8 @@ function bootstrap(): void {
 
     try {
       const rawBuffer = await file.arrayBuffer();
-      const prevScaleMode = customMeshConfig?.scaleMode ?? 'auto';
+      // New CAD loads default to SI real size: real-mm + 1000mm=1m, so the
+      // internal dimensions match the CAD dimensions in meters.
       const nextConfig: CustomMeshConfig = {
         name: file.name,
         rawBuffer,
@@ -796,14 +818,33 @@ function bootstrap(): void {
         scale: 1.0,
         addFloor: true,
         spawnerLocation: 'above',
-        scaleMode: prevScaleMode,
-        preserveOrigin: prevScaleMode === 'real-mm',
+        scaleMode: 'real-mm',
+        unitConversion: '1000mm-per-m',
+        mmPerUnit: 1000,
+        unitSchemaVersion: 2,
+        preserveOrigin: true,
       };
       const rebuilt = rebuildCustomPreset(nextConfig);
       nextConfig.unitConversion = rebuilt.resolvedUnitConversion;
+      nextConfig.mmPerUnit = rebuilt.mmPerSimUnit;
       customMeshConfig = nextConfig;
       customPreset = rebuilt.preset;
       customMeshBounds = rebuilt.meshBounds;
+
+      // SI-scale models (e.g. 0.18 m) must not keep legacy particle radii
+      // (default phi190 mm) that dwarf the apparatus.
+      const meshMaxSpan = Math.max(
+        rebuilt.meshBounds.maxX - rebuilt.meshBounds.minX,
+        rebuilt.meshBounds.maxY - rebuilt.meshBounds.minY,
+        rebuilt.meshBounds.maxZ - rebuilt.meshBounds.minZ
+      );
+      const fittedTypes = fitParticleRadiiToMeshSpan(
+        params.particleTypes,
+        meshMaxSpan
+      );
+      if (fittedTypes) {
+        params = { ...params, particleTypes: fittedTypes };
+      }
 
       controlPanel.setError(null);
       applyPresetToSimulation(rebuilt.preset, true, true);
@@ -838,6 +879,11 @@ function bootstrap(): void {
     const nextConfig: CustomMeshConfig = {
       ...customMeshConfig,
       ...patch,
+      // An explicit scale change ends legacy restoration; the new scale is
+      // recorded explicitly from here on.
+      ...(patch.scaleMode !== undefined || patch.unitConversion !== undefined
+        ? { legacyUnitFallback: false, unitSchemaVersion: 2 }
+        : {}),
     };
 
     try {
@@ -866,6 +912,9 @@ function bootstrap(): void {
         params = { ...params, particleTypes: nextTypes };
       }
 
+      nextConfig.unitConversion =
+        nextConfig.unitConversion ?? rebuilt.resolvedUnitConversion;
+      nextConfig.mmPerUnit = rebuilt.mmPerSimUnit;
       customMeshConfig = nextConfig;
       customPreset = rebuilt.preset;
       customMeshBounds = rebuilt.meshBounds;
@@ -909,6 +958,9 @@ function bootstrap(): void {
         ...customMeshConfig,
         // Default to real-mm & preserveOrigin when assembling multiple CAD part files so their coordinates align
         scaleMode: customMeshConfig.scaleMode ?? 'real-mm',
+        unitConversion: customMeshConfig.unitConversion ?? '1000mm-per-m',
+        mmPerUnit: customMeshConfig.mmPerUnit ?? 1000,
+        unitSchemaVersion: customMeshConfig.unitSchemaVersion ?? 2,
         preserveOrigin: customMeshConfig.preserveOrigin ?? true,
         extraParts: [
           ...existingExtras,
@@ -1023,6 +1075,9 @@ function bootstrap(): void {
           spawnerLocation: data.customMesh.spawnerLocation,
           scaleMode: data.customMesh.scaleMode,
           unitConversion: data.customMesh.unitConversion,
+          mmPerUnit: data.customMesh.mmPerUnit,
+          unitSchemaVersion: data.customMesh.unitSchemaVersion,
+          legacyUnitFallback: data.customMesh.legacyUnitFallback,
           preserveOrigin: data.customMesh.preserveOrigin,
           referenceMaxMm: data.customMesh.referenceMaxMm,
           partRoles: data.customMesh.partRoles,
@@ -1031,6 +1086,7 @@ function bootstrap(): void {
           extraParts: extraMeshParts,
         };
         const rebuilt = rebuildCustomPreset(nextConfig);
+        nextConfig.mmPerUnit = nextConfig.mmPerUnit ?? rebuilt.mmPerSimUnit;
         customMeshConfig = nextConfig;
         customPreset = rebuilt.preset;
         customMeshBounds = rebuilt.meshBounds;
@@ -1735,15 +1791,19 @@ function bootstrap(): void {
       }
       const colorHex =
         ZONE_PALETTE_HEX[latestZones.length % ZONE_PALETTE_HEX.length];
+      const zoneGeom = defaultZoneGeometryForBounds(
+        customMeshBounds ?? currentPreset.bounds,
+        latestZones.length
+      );
       const newZone: RegionZone3D = {
         id: `zone-place-${Date.now().toString(36)}-${placedZoneSeq++}`,
         label: `Zone #${latestZones.length + 1}`,
-        x: Number(hit.x.toFixed(2)),
-        y: Number(hit.y.toFixed(2)),
-        z: Number(hit.z.toFixed(2)),
-        halfX: 1.5,
-        halfY: 1.2,
-        halfZ: 1.5,
+        x: Number(hit.x.toFixed(6)),
+        y: Number(hit.y.toFixed(6)),
+        z: Number(hit.z.toFixed(6)),
+        halfX: zoneGeom.halfX,
+        halfY: zoneGeom.halfY,
+        halfZ: zoneGeom.halfZ,
         colorHex,
         enabled: true,
         insideCount: 0,

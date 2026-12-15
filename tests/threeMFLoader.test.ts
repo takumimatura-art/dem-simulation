@@ -678,5 +678,33 @@ describe('3MF Loader Verification Suite', () => {
       expect(autoCalibrated.metersPerSimUnit).toBeCloseTo(0.025, 6);
       expect(autoSpanX * autoCalibrated.mmPerSimUnit).toBeCloseTo(180, 4);
     });
+
+    it('defaults new CAD loads to SI real size (real-mm + 1000mm=1m)', () => {
+      // 180 x 120 x 120 mm box
+      const verts: Vec3Tuple[] = [
+        [0, 0, 0], [180, 0, 0], [180, 120, 0], [0, 120, 0],
+        [0, 0, 120], [180, 0, 120], [180, 120, 120], [0, 120, 120],
+      ];
+      const tris = ASYMMETRIC_BOX_INDICES.map(([i0, i1, i2]) => [
+        verts[i0], verts[i1], verts[i2],
+      ] as TriTuple);
+      const buf = buildBinarySTLBuffer(tris);
+      const res = parseMeshBuffer(buf, { name: 'box180.stl', zUpToYUp: false });
+      expect(res.scaleMode).toBe('real-mm');
+      expect(res.resolvedUnitConversion).toBe('1000mm-per-m');
+      expect(res.mmPerUnit).toBeCloseTo(1000, 6);
+      expect(res.bounds.maxX - res.bounds.minX).toBeCloseTo(0.18, 6);
+      expect(res.bounds.maxY - res.bounds.minY).toBeCloseTo(0.12, 6);
+      expect(res.bounds.maxZ - res.bounds.minZ).toBeCloseTo(0.12, 6);
+
+      // Legacy restoration keeps the old auto-fit scale for the same file.
+      const legacy = parseMeshBuffer(buf, {
+        name: 'box180.stl',
+        zUpToYUp: false,
+        legacyUnitFallback: true,
+      });
+      expect(legacy.scaleMode).toBe('auto');
+      expect(legacy.bounds.maxX - legacy.bounds.minX).toBeCloseTo(7.2, 5);
+    });
   });
 });

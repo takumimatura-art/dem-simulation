@@ -1050,6 +1050,49 @@ export function createInitialSpawnPointsForPreset(preset: PresetDefinition): Spa
   ];
 }
 
+/** Default zone geometry proportional to the active domain bounds, so a
+ * 0.18 m SI model does not get legacy 7.2-unit zone sizes (half 1.5/1.2). */
+export function defaultZoneGeometryForBounds(
+  bounds: DomainBounds3D,
+  index = 0
+): { x: number; y: number; z: number; halfX: number; halfY: number; halfZ: number } {
+  const spanX = Math.max(1e-4, bounds.maxX - bounds.minX);
+  const spanY = Math.max(1e-4, bounds.maxY - bounds.minY);
+  const spanZ = Math.max(1e-4, bounds.maxZ - bounds.minZ);
+  const cx = (bounds.minX + bounds.maxX) * 0.5;
+  const cy = (bounds.minY + bounds.maxY) * 0.5;
+  const cz = (bounds.minZ + bounds.maxZ) * 0.5;
+  const offsetX = index === 0 ? 0 : ((index % 3) - 1) * spanX * 0.19;
+  const round = (v: number) => Number(v.toFixed(6));
+  return {
+    x: round(cx + offsetX),
+    y: round(cy),
+    z: round(cz),
+    halfX: round(spanX * 0.21),
+    halfY: round(spanY * 0.17),
+    halfZ: round(spanZ * 0.21),
+  };
+}
+
+/** If particle radii are legacy-scale relative to a newly loaded mesh
+ * (primary diameter > 1/5 of the mesh max span), scale all radii down so
+ * the primary diameter is maxSpan/30 (0.18 m model -> phi6 mm). Radii that
+ * already fit are left untouched. Returns null when no change is needed. */
+export function fitParticleRadiiToMeshSpan(
+  types: SimParams['particleTypes'],
+  maxSpan: number
+): SimParams['particleTypes'] | null {
+  if (!Number.isFinite(maxSpan) || maxSpan <= 0) return null;
+  const primary = types.find((t) => t.enabled) ?? types[0];
+  if (!primary || primary.baseRadius * 2 <= maxSpan / 5) return null;
+  const factor = maxSpan / 30 / (primary.baseRadius * 2);
+  const next = cloneParticleTypes(types);
+  for (const t of next) {
+    t.baseRadius = Math.max(0.0005, Math.min(0.45, Number((t.baseRadius * factor).toFixed(6))));
+  }
+  return next;
+}
+
 export function createInitialZonesForPreset(preset: PresetDefinition): RegionZone3D[] {
   const templates = preset.defaultZones ?? [];
   return templates.map((zt) => ({

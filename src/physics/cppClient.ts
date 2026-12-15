@@ -59,6 +59,14 @@ export function buildCppProjectPayload(input: {
     addFloor: boolean;
     spawnerLocation: 'above' | 'center';
     rawBuffer: ArrayBuffer;
+    scaleMode?: 'auto' | 'real-mm';
+    unitConversion?: '100mm-per-unit' | '1000mm-per-m' | 'raw-1to1';
+    mmPerUnit?: number;
+    unitSchemaVersion?: number;
+    legacyUnitFallback?: boolean;
+    preserveOrigin?: boolean;
+    referenceMaxMm?: number;
+    partRoles?: Record<string, 'rotating' | 'stationary'>;
     partMaterials?: Record<string, number>;
     materialId?: number;
   } | null;
@@ -112,6 +120,43 @@ export function buildCppProjectPayload(input: {
     }
   }
 
+  // Unit metadata travels with both paths: the raw-CAD fallback needs it to
+  // reproduce the GUI scale server-side (previously it silently fell back to
+  // auto-fit), and the inline meshParts path needs it for run logging.
+  const unitMeta: Partial<SavedCustomMeshData> = input.customMeshSaved
+    ? {
+        scaleMode: input.customMeshSaved.scaleMode ?? 'real-mm',
+        // mmPerUnit is authoritative; label follows it when it is a preset.
+        unitConversion:
+          input.customMeshSaved.mmPerUnit === 100
+            ? '100mm-per-unit'
+            : input.customMeshSaved.mmPerUnit === 1
+              ? 'raw-1to1'
+              : input.customMeshSaved.mmPerUnit === 1000
+                ? '1000mm-per-m'
+                : (input.customMeshSaved.unitConversion ??
+                  ((input.customMeshSaved.scaleMode ?? 'real-mm') === 'auto'
+                    ? '100mm-per-unit'
+                    : '1000mm-per-m')),
+        mmPerUnit:
+          input.customMeshSaved.mmPerUnit ??
+          (input.customMeshSaved.unitConversion === '100mm-per-unit'
+            ? 100
+            : input.customMeshSaved.unitConversion === 'raw-1to1'
+              ? 1
+              : 1000),
+        unitSchemaVersion: input.customMeshSaved.unitSchemaVersion ?? 2,
+        ...(input.customMeshSaved.legacyUnitFallback
+          ? { legacyUnitFallback: true }
+          : {}),
+        ...(input.customMeshSaved.preserveOrigin !== undefined
+          ? { preserveOrigin: Boolean(input.customMeshSaved.preserveOrigin) }
+          : {}),
+        ...(input.customMeshSaved.referenceMaxMm !== undefined
+          ? { referenceMaxMm: input.customMeshSaved.referenceMaxMm }
+          : {}),
+      }
+    : {};
   let customMesh: Partial<SavedCustomMeshData> | null = null;
   if (input.customMeshSaved && !meshParts) {
     customMesh = {
@@ -120,6 +165,10 @@ export function buildCppProjectPayload(input: {
       scale: input.customMeshSaved.scale,
       addFloor: input.customMeshSaved.addFloor,
       spawnerLocation: input.customMeshSaved.spawnerLocation,
+      ...unitMeta,
+      ...(input.customMeshSaved.partRoles
+        ? { partRoles: { ...input.customMeshSaved.partRoles } }
+        : {}),
       dataBase64: arrayBufferToBase64(input.customMeshSaved.rawBuffer),
       ...(input.customMeshSaved.partMaterials
         ? { partMaterials: { ...input.customMeshSaved.partMaterials } }
@@ -132,6 +181,7 @@ export function buildCppProjectPayload(input: {
     customMesh = {
       name: input.customMeshSaved.name,
       addFloor: input.customMeshSaved.addFloor,
+      ...unitMeta,
     };
   }
 

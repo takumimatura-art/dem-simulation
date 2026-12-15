@@ -190,11 +190,11 @@ export class SceneManager {
     const cy = (bounds.minY + bounds.maxY) * 0.5;
     const cz = (bounds.minZ + bounds.maxZ) * 0.5;
 
-    const domainW = Math.max(0.02, bounds.maxX - bounds.minX);
-    const domainH = Math.max(0.02, bounds.maxY - bounds.minY);
-    const domainD = Math.max(0.02, bounds.maxZ - bounds.minZ);
+    const domainW = Math.max(1e-6, bounds.maxX - bounds.minX);
+    const domainH = Math.max(1e-6, bounds.maxY - bounds.minY);
+    const domainD = Math.max(1e-6, bounds.maxZ - bounds.minZ);
     const boundingRadius = 0.5 * Math.hypot(domainW, domainH, domainD);
-    const minCameraDist = Math.max(0.12, boundingRadius * 0.5);
+    const minCameraDist = boundingRadius * 0.5;
 
     const vFovRad = THREE.MathUtils.degToRad(this.camera.fov);
     const tanHalfV = Math.tan(vFovRad * 0.5);
@@ -332,6 +332,26 @@ export class SceneManager {
     this.animActive = false;
 
     const pose = this.computePoseForBounds(bounds, 'oblique');
+    // Keep clipping planes, fog and zoom limits proportional to the model so
+    // SI-scale models (e.g. 0.18 m) are neither tiny nor clipped, and legacy
+    // auto-fit models (7.2 units) keep working.
+    const dist = Math.max(
+      1e-4,
+      Math.hypot(
+        pose.posX - pose.targetX,
+        pose.posY - pose.targetY,
+        pose.posZ - pose.targetZ
+      )
+    );
+    this.camera.near = Math.max(1e-5, dist / 200);
+    this.camera.far = Math.max(dist * 50, dist + 10);
+    this.camera.updateProjectionMatrix();
+    if (this.scene.fog instanceof THREE.Fog) {
+      this.scene.fog.near = dist * 2.5;
+      this.scene.fog.far = dist * 8;
+    }
+    this.controls.minDistance = Math.max(1e-4, dist / 100);
+    this.controls.maxDistance = Math.max(100, dist * 20);
     this.camera.position.set(pose.posX, pose.posY, pose.posZ);
     this.controls.target.set(pose.targetX, pose.targetY, pose.targetZ);
     this.camera.lookAt(pose.targetX, pose.targetY, pose.targetZ);
@@ -536,12 +556,12 @@ export class SceneManager {
   private rebuildCoordinateHelpers(bounds: DomainBounds3D | null): void {
     this.clearCoordinateHelpers();
 
-    const spanX = bounds ? Math.max(0.05, bounds.maxX - bounds.minX) : 8;
-    const spanY = bounds ? Math.max(0.05, bounds.maxY - bounds.minY) : 8;
-    const spanZ = bounds ? Math.max(0.05, bounds.maxZ - bounds.minZ) : 8;
+    const spanX = bounds ? Math.max(1e-6, bounds.maxX - bounds.minX) : 8;
+    const spanY = bounds ? Math.max(1e-6, bounds.maxY - bounds.minY) : 8;
+    const spanZ = bounds ? Math.max(1e-6, bounds.maxZ - bounds.minZ) : 8;
     const maxSpan = Math.max(spanX, spanY, spanZ);
 
-    const axisLen = Math.max(0.04, maxSpan * 0.42);
+    const axisLen = maxSpan * 0.42;
     const axes = new THREE.AxesHelper(axisLen);
     const axesMat = axes.material as THREE.Material;
     axesMat.depthTest = true;
@@ -550,7 +570,7 @@ export class SceneManager {
     this.coordDisposables.push(axes.geometry, axesMat);
     this.coordinateGroup.add(axes);
 
-    const gridSize = Math.max(0.2, Number((maxSpan * 1.4).toFixed(2)));
+    const gridSize = maxSpan * 1.4;
     const grid = new THREE.GridHelper(gridSize, 12, 0x38bdf8, 0x334155);
     const gridMats = Array.isArray(grid.material) ? grid.material : [grid.material];
     for (const m of gridMats) {
@@ -562,7 +582,7 @@ export class SceneManager {
     this.coordDisposables.push(grid.geometry);
     this.coordinateGroup.add(grid);
 
-    const labelScale = Math.max(0.18, axisLen * 0.16);
+    const labelScale = axisLen * 0.16;
     const labelOffset = axisLen + labelScale * 0.55;
     const xLabel = this.createAxisLabelSprite('X', '#f87171', labelScale);
     xLabel.position.set(labelOffset, 0, 0);

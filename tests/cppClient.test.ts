@@ -257,4 +257,40 @@ describe('buildCppProjectPayload', () => {
     expect(project.meshParts).toHaveLength(1);
     expect(project.meshParts[0].materialId).toBe(1);
   });
+
+  it('sends scaleMode and mmPerUnit on the raw-CAD fallback path', () => {
+    const payload = buildCppProjectPayload({
+      params: { ...DEFAULT_SIM_PARAMS, presetId: 'custom-3mf' },
+      cppConfig: { ...DEFAULT_CPP_CONFIG },
+      spawnPoints: [],
+      zones: [],
+      preset: getPreset('hopper'), // no mesh boundaries -> raw CAD fallback
+      customMeshSaved: {
+        name: 'reactor.stl',
+        zUpToYUp: true,
+        scale: 1,
+        addFloor: true,
+        spawnerLocation: 'above',
+        rawBuffer: new Uint8Array([1, 2, 3]).buffer,
+        scaleMode: 'real-mm',
+        unitConversion: '1000mm-per-m',
+        mmPerUnit: 1000,
+        unitSchemaVersion: 2,
+        preserveOrigin: true,
+        referenceMaxMm: 180,
+      },
+    });
+    const project = payload.project as {
+      customMesh: Record<string, unknown>;
+      meshParts?: unknown;
+    };
+    expect(project.meshParts).toBeUndefined();
+    expect(project.customMesh.scaleMode).toBe('real-mm');
+    expect(project.customMesh.unitConversion).toBe('1000mm-per-m');
+    expect(project.customMesh.mmPerUnit).toBe(1000);
+    expect(project.customMesh.unitSchemaVersion).toBe(2);
+    expect(project.customMesh.preserveOrigin).toBe(true);
+    expect(project.customMesh.referenceMaxMm).toBe(180);
+    expect(typeof project.customMesh.dataBase64).toBe('string');
+  });
 });

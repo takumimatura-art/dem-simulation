@@ -21,6 +21,9 @@ export interface Parsed3MFResult {
   rawBounds: DomainBounds3D;
   appliedScaleFactor: number;
   resolvedUnitConversion: MeshUnitConversion;
+  scaleMode: MeshScaleMode;
+  /** Alias of mmPerSimUnit: physical mm per 1.0 internal unit (1000 = SI) */
+  mmPerUnit: number;
   /** Physical millimeters represented by 1.0 internal simulation unit */
   mmPerSimUnit: number;
   /** Physical meters represented by 1.0 internal simulation unit (mmPerSimUnit / 1000) */
@@ -36,8 +39,12 @@ export interface Parse3MFOptions {
   zUpToYUp?: boolean;
   scale?: number;
   targetMaxSpan?: number; // default 7.2
-  scaleMode?: MeshScaleMode; // 'auto' (default) | 'real-mm'
+  scaleMode?: MeshScaleMode; // default 'real-mm' (SI); explicit targetMaxSpan implies legacy 'auto'
   unitConversion?: MeshUnitConversion;
+  /** Physical mm per 1.0 internal unit; used to derive unitConversion when omitted */
+  mmPerUnit?: number;
+  /** Restore pre-schema files with legacy defaults (auto / 100mm-per-unit / raw-1to1) */
+  legacyUnitFallback?: boolean;
   preserveOrigin?: boolean;
   referenceMaxMm?: number;
   partRoles?: Record<string, CustomMeshPartRole>;
@@ -55,6 +62,9 @@ interface NormalizedOptions {
   targetMaxSpan: number;
   scaleMode: MeshScaleMode;
   unitConversion?: MeshUnitConversion;
+  /** Explicit positive mmPerUnit wins over unitConversion (preset/display) */
+  mmPerUnit?: number;
+  legacyUnitFallback: boolean;
   preserveOrigin: boolean;
   referenceMaxMm?: number;
   partRoles: Record<string, CustomMeshPartRole>;
@@ -178,13 +188,40 @@ function validateParseOptions(
   const zUpToYUp = options?.zUpToYUp ?? true;
   const userScale = options?.scale ?? 1.0;
   const targetMaxSpan = options?.targetMaxSpan ?? DEFAULT_TARGET_MAX_SPAN;
+  const legacyUnitFallback = Boolean(options?.legacyUnitFallback);
+  // New CAD loads default to SI real size (real-mm + 1000mm=1m). An explicit
+  // targetMaxSpan without a scaleMode keeps the legacy auto-fit API semantics,
+  // and legacyUnitFallback restores pre-schema saved files at their old scale.
   const scaleMode: MeshScaleMode =
-    options?.scaleMode === 'real-mm' ? 'real-mm' : 'auto';
-  const unitConversion = options?.unitConversion;
+    options?.scaleMode === 'real-mm' || options?.scaleMode === 'auto'
+      ? options.scaleMode
+      : legacyUnitFallback || options?.targetMaxSpan !== undefined
+        ? 'auto'
+        : 'real-mm';
+  const mmPerUnit =
+    options?.mmPerUnit !== undefined &&
+    Number.isFinite(options.mmPerUnit) &&
+    options.mmPerUnit > 0
+      ? Number(options.mmPerUnit)
+      : undefined;
+  // Precedence (shared with project_loader.py): an explicit positive
+  // mmPerUnit is authoritative; unitConversion is a preset/display label
+  // and only fills in when mmPerUnit is absent.
+  const unitConversion =
+    mmPerUnit === 100
+      ? '100mm-per-unit'
+      : mmPerUnit === 1
+        ? 'raw-1to1'
+        : mmPerUnit === 1000
+          ? '1000mm-per-m'
+          : (options?.unitConversion ??
+            (scaleMode === 'real-mm' && !legacyUnitFallback
+              ? '1000mm-per-m'
+              : undefined));
   const preserveOrigin =
     options?.preserveOrigin !== undefined
       ? Boolean(options.preserveOrigin)
-      : false;
+      : scaleMode === 'real-mm';
   const referenceMaxMm =
     options?.referenceMaxMm !== undefined &&
     Number.isFinite(options.referenceMaxMm) &&
@@ -216,6 +253,8 @@ function validateParseOptions(
     targetMaxSpan,
     scaleMode,
     unitConversion,
+    mmPerUnit,
+    legacyUnitFallback,
     preserveOrigin,
     referenceMaxMm,
     partRoles,
@@ -571,7 +610,9 @@ function resolveUnitScaleFactor(
   unitConversion: MeshUnitConversion | undefined,
   maxDim: number,
   targetMaxSpan: number,
-  userScale: number
+  userScale: number,
+  legacyUnitFallback = false,
+  mmPerUnit?: number
 ): { uniformScale: number; resolvedUnitConversion: MeshUnitConversion } {
   if (scaleMode !== 'real-mm') {
     return {
@@ -582,8 +623,20 @@ function resolveUnitScaleFactor(
 
   // In 'real-mm' mode, preserve exact physical scale without 7.2 / maxDim normalization
   const resolved: MeshUnitConversion =
-    unitConversion ?? (maxDim >= 25 ? '100mm-per-unit' : 'raw-1to1');
+    unitConversion ??
+    (legacyUnitFallback
+      ? maxDim >= 25
+        ? '100mm-per-unit'
+        : 'raw-1to1'
+      : '1000mm-per-m');
 
+  // Explicit positive mmPerUnit wins over the unitConversion preset.
+  if (mmPerUnit !== undefined && Number.isFinite(mmPerUnit) && mmPerUnit > 0) {
+    return {
+      uniformScale: (1.0 / mmPerUnit) * userScale,
+      resolvedUnitConversion: resolved,
+    };
+  }
   let baseUnitFactor = 1.0;
   if (resolved === '100mm-per-unit') {
     baseUnitFactor = 0.01;
@@ -638,7 +691,9 @@ function finalizeMultiPartMeshResult(
     options.unitConversion,
     maxDim,
     options.targetMaxSpan,
-    options.userScale
+    options.userScale,
+    options.legacyUnitFallback,
+    options.mmPerUnit
   );
 
   const combinedFiltered = new Float32Array(totalRawTris * 9);
@@ -848,6 +903,8 @@ function finalizeMultiPartMeshResult(
     },
     appliedScaleFactor: uniformScale,
     resolvedUnitConversion,
+    scaleMode: options.scaleMode,
+    mmPerUnit: mmPerSimUnit,
     mmPerSimUnit,
     metersPerSimUnit,
     referenceMaxMm: resolvedReferenceMaxMm,

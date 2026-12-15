@@ -210,6 +210,41 @@ describe('Project Serializer (.demsim.json) Verification Suite', () => {
       const restoredBytes = new Uint8Array(customMeshBuffer!);
       expect(restoredBytes.byteLength).toBe(byteLength);
       expect(restoredBytes).toEqual(rawBytes);
+      // Unit metadata is always written explicitly (schema v2).
+      expect(data.customMesh!.scaleMode).toBe('real-mm');
+      expect(data.customMesh!.unitConversion).toBe('1000mm-per-m');
+      expect(data.customMesh!.mmPerUnit).toBe(1000);
+      expect(data.customMesh!.unitSchemaVersion).toBe(2);
+      expect(data.customMesh!.legacyUnitFallback).toBeUndefined();
+    });
+
+    it('restores pre-schema files at legacy scale instead of migrating to SI', () => {
+      const legacyJson = JSON.stringify({
+        format: 'dem-particle-sim-project',
+        version: 1,
+        params: { presetId: 'custom-3mf' },
+        customMesh: {
+          name: 'old.stl',
+          dataBase64: arrayBufferToBase64(new Uint8Array([1, 2, 3]).buffer),
+        },
+      });
+      const { data } = parseProjectJson(legacyJson);
+      expect(data.customMesh!.scaleMode).toBe('auto');
+      expect(data.customMesh!.legacyUnitFallback).toBe(true);
+
+      const legacyRealMm = JSON.stringify({
+        format: 'dem-particle-sim-project',
+        version: 1,
+        params: { presetId: 'custom-3mf' },
+        customMesh: {
+          name: 'old2.stl',
+          dataBase64: arrayBufferToBase64(new Uint8Array([1, 2, 3]).buffer),
+          scaleMode: 'real-mm',
+        },
+      });
+      const parsed2 = parseProjectJson(legacyRealMm);
+      expect(parsed2.data.customMesh!.scaleMode).toBe('real-mm');
+      expect(parsed2.data.customMesh!.legacyUnitFallback).toBe(true);
     });
   });
 

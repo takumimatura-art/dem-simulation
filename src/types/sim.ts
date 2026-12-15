@@ -802,6 +802,12 @@ export interface CustomMeshConfig {
   scaleMode?: MeshScaleMode;
   /** Unit conversion when scaleMode === 'real-mm' */
   unitConversion?: MeshUnitConversion;
+  /** Physical millimeters represented by 1.0 internal unit (1000 = SI meters) */
+  mmPerUnit?: number;
+  /** Unit metadata schema version; 2 = scaleMode/unitConversion/mmPerUnit always explicit */
+  unitSchemaVersion?: number;
+  /** True when restored from a pre-schema saved file using legacy scale defaults */
+  legacyUnitFallback?: boolean;
   /** Preserve CAD origin (0,0,0) instead of recentering bounding box */
   preserveOrigin?: boolean;
   /** Optional physical reference maximum length [mm] for calibrating normalized CAD models */
@@ -825,6 +831,9 @@ export interface SavedCustomMeshData {
   dataBase64: string;
   scaleMode?: MeshScaleMode;
   unitConversion?: MeshUnitConversion;
+  mmPerUnit?: number;
+  unitSchemaVersion?: number;
+  legacyUnitFallback?: boolean;
   preserveOrigin?: boolean;
   referenceMaxMm?: number;
   partRoles?: Record<string, CustomMeshPartRole>;

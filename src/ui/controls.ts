@@ -44,7 +44,7 @@ import {
   createDefaultWallMaterial,
   createMaterialPresetMatrix,
 } from '../types/sim';
-import { resolveZoneRole } from '../physics/presets';
+import { defaultZoneGeometryForBounds, resolveZoneRole } from '../physics/presets';
 import {
   LENGTH_UNIT_OPTIONS,
   formatLength,
@@ -91,6 +91,8 @@ export interface CustomMeshInfo {
   spawnerLocation: 'above' | 'center';
   scaleMode?: MeshScaleMode;
   unitConversion?: MeshUnitConversion;
+  mmPerUnit?: number;
+  legacyUnitFallback?: boolean;
   preserveOrigin?: boolean;
   mmPerSimUnit?: number;
   metersPerSimUnit?: number;
@@ -351,6 +353,7 @@ export class ControlPanel {
   private readonly realScaleSubPanelEl: HTMLDivElement;
   private meshReferenceMaxMmInputEl!: HTMLInputElement;
   private readonly meshDimensionsInfoEl: HTMLDivElement;
+  private readonly meshUnitWarningEl: HTMLDivElement;
   private readonly meshPartsListEl: HTMLDivElement;
   private readonly meshScaleInput: HTMLInputElement;
   private readonly meshScaleValueEl: HTMLSpanElement;
@@ -547,6 +550,7 @@ export class ControlPanel {
     this.meshAutoScaleBtnEl = presetRefs.meshAutoScaleBtnEl;
     this.realScaleSubPanelEl = presetRefs.realScaleSubPanelEl;
     this.meshDimensionsInfoEl = presetRefs.meshDimensionsInfoEl;
+    this.meshUnitWarningEl = presetRefs.meshUnitWarningEl;
     this.meshPartsListEl = presetRefs.meshPartsListEl;
     this.meshScaleInput = presetRefs.meshScaleInput;
     this.meshScaleValueEl = presetRefs.meshScaleValueEl;
@@ -1053,8 +1057,13 @@ export class ControlPanel {
     this.refreshValidationWarnings();
     this.zUpToggleInput.checked = info.zUpToYUp;
     this.addFloorToggleInput.checked = info.addFloor;
-    const scaleMode: MeshScaleMode = info.scaleMode ?? 'auto';
-    const unitConv: MeshUnitConversion = info.unitConversion ?? '100mm-per-unit';
+    const scaleMode: MeshScaleMode =
+      info.scaleMode ?? (info.legacyUnitFallback ? 'auto' : 'real-mm');
+    const unitConv: MeshUnitConversion =
+      info.unitConversion ??
+      (scaleMode === 'real-mm' && !info.legacyUnitFallback
+        ? '1000mm-per-m'
+        : '100mm-per-unit');
     this.preserveOriginToggleInput.checked = Boolean(info.preserveOrigin);
     if (this.meshReferenceMaxMmInputEl && info.referenceMaxMm && document.activeElement !== this.meshReferenceMaxMmInputEl) {
       this.meshReferenceMaxMmInputEl.value = String(Number(info.referenceMaxMm.toFixed(1)));
@@ -1341,9 +1350,29 @@ export class ControlPanel {
       const maxModelSpanSim = Math.max(1e-6, bw, bh, bd);
       const ratioLD = maxModelSpanSim / Math.max(1e-6, effDiameterSim);
       const effDText = formatLengthCompact(effDiameterSim, this.lengthUnit, true, scale);
-      this.meshDimensionsInfoEl.textContent = `モデル実寸: ${mmW}×${mmH}×${mmD} mm (${sw}×${sh}×${sd} ${this.lengthUnit}) · 実効粒径 φ${effDText} (モデル/粒径比 L/d = ${ratioLD.toFixed(1)}倍)`;
+      const effDmm = formatLengthValue(effDiameterSim, 'mm', true, scale);
+      const mmPerUnit = info.mmPerUnit ?? info.mmPerSimUnit ?? scale * 1000;
+      this.meshDimensionsInfoEl.textContent = `物理寸法: ${mmW}×${mmH}×${mmD} mm (${(bw * scale).toFixed(3)}×${(bh * scale).toFixed(3)}×${(bd * scale).toFixed(3)} m) · 内部寸法: ${bw.toFixed(3)}×${bh.toFixed(3)}×${bd.toFixed(3)} 単位 (${sw}×${sh}×${sd} ${this.lengthUnit}) · 実効粒径 φ${effDmm} mm (φ${effDText}, モデル/粒径比 L/d = ${ratioLD.toFixed(1)}倍) · ${info.scaleMode ?? 'real-mm'} / ${info.unitConversion ?? '-'} / ${mmPerUnit.toFixed(mmPerUnit >= 100 ? 0 : 2)} mm/単位`;
+      const isSi =
+        (info.scaleMode ?? 'real-mm') === 'real-mm' &&
+        Math.abs(mmPerUnit - 1000) < 1e-6;
+      const warnings: string[] = [];
+      if (info.legacyUnitFallback) {
+        warnings.push(
+          '旧形式ファイルのため旧スケールで読み込みました。実寸で再計算する場合は real-mm (1000mm=1m) に切り替えてください。'
+        );
+      }
+      if (!isSi) {
+        warnings.push(
+          '非実寸スケールです。重力・フルード数が実機と一致しません（可視化・デモ用途向け）。実機比較には real-mm + 1000mm=1m を使ってください。'
+        );
+      }
+      this.meshUnitWarningEl.textContent = warnings.join(' ');
+      this.meshUnitWarningEl.classList.toggle('is-hidden', warnings.length === 0);
     } else {
       this.meshDimensionsInfoEl.textContent = '';
+      this.meshUnitWarningEl.textContent = '';
+      this.meshUnitWarningEl.classList.add('is-hidden');
     }
 
     this.meshPartsListEl.replaceChildren();
@@ -1582,6 +1611,7 @@ export class ControlPanel {
     meshAutoScaleBtnEl: HTMLButtonElement;
     realScaleSubPanelEl: HTMLDivElement;
     meshDimensionsInfoEl: HTMLDivElement;
+    meshUnitWarningEl: HTMLDivElement;
     meshPartsListEl: HTMLDivElement;
     meshScaleInput: HTMLInputElement;
     meshScaleValueEl: HTMLSpanElement;
@@ -1841,6 +1871,10 @@ export class ControlPanel {
     meshDimensionsInfoEl.style.color = '#94a3b8';
     meshDimensionsInfoEl.style.marginTop = '4px';
 
+    const meshUnitWarningEl = document.createElement('div');
+    meshUnitWarningEl.className = 'validation-banner is-hidden';
+    meshUnitWarningEl.style.marginTop = '6px';
+
     // Mesh scale slider
     const scaleRow = document.createElement('div');
     scaleRow.className = 'slider-row custom-mesh-scale-row';
@@ -2059,6 +2093,7 @@ export class ControlPanel {
       realScaleSubPanelEl,
       refMmRow,
       meshDimensionsInfoEl,
+      meshUnitWarningEl,
       scaleRow,
       partsSubLabel,
       meshPartsListEl,
@@ -2084,6 +2119,7 @@ export class ControlPanel {
       meshAutoScaleBtnEl,
       realScaleSubPanelEl,
       meshDimensionsInfoEl,
+      meshUnitWarningEl,
       meshPartsListEl,
       meshScaleInput,
       meshScaleValueEl,
@@ -2605,15 +2641,19 @@ export class ControlPanel {
     addBtn.addEventListener('click', () => {
       const idx = this.zones.length;
       const colorHex = ZONE_PALETTE_HEX[idx % ZONE_PALETTE_HEX.length];
+      const zoneGeom = defaultZoneGeometryForBounds(
+        this.getActiveDomainBounds(),
+        idx
+      );
       const newZone: RegionZone3D = {
         id: `zone-ui-${Date.now().toString(36)}-${this.zoneSeq++}`,
         label: `Zone #${idx + 1}`,
-        x: idx === 0 ? 0 : ((idx % 3) - 1) * 1.4,
-        y: 0.8,
-        z: 0,
-        halfX: 1.5,
-        halfY: 1.2,
-        halfZ: 1.5,
+        x: zoneGeom.x,
+        y: zoneGeom.y,
+        z: zoneGeom.z,
+        halfX: zoneGeom.halfX,
+        halfY: zoneGeom.halfY,
+        halfZ: zoneGeom.halfZ,
         colorHex,
         enabled: true,
         insideCount: 0,
@@ -4970,6 +5010,27 @@ export class ControlPanel {
     }
     if (this.cppConfig.fixedDtSub > 2e-4) {
       warnings.push(`時間刻み dt=${Math.round(this.cppConfig.fixedDtSub * 1e6)} μs が大きめです。粒子貫通が出る場合は 20–50 μs に下げてください。`);
+    }
+    if (this.currentMeshInfo?.legacyUnitFallback) {
+      warnings.push(
+        '旧形式ファイルのため旧スケールで読み込まれています。実寸で再計算する場合は STEP 1 で real-mm (1000mm=1m) に切り替えてください。'
+      );
+    } else if (this.currentMeshInfo) {
+      const mmPerUnit =
+        this.currentMeshInfo.mmPerUnit ??
+        this.currentMeshInfo.mmPerSimUnit ??
+        (this.currentMeshInfo.metersPerSimUnit
+          ? this.currentMeshInfo.metersPerSimUnit * 1000
+          : undefined);
+      const isSi =
+        (this.currentMeshInfo.scaleMode ?? 'real-mm') === 'real-mm' &&
+        mmPerUnit !== undefined &&
+        Math.abs(mmPerUnit - 1000) < 1e-6;
+      if (!isSi) {
+        warnings.push(
+          '非実寸スケールです。重力・フルード数が実機と一致しません。実機比較には real-mm + 1000mm=1m を使ってください。'
+        );
+      }
     }
     if (this.params.presetId === 'custom-3mf' && !this.currentMeshInfo) {
       warnings.push('CAD モデルが未読込です。STEP 1 で .stl または .3mf ファイルを読み込んでください。');

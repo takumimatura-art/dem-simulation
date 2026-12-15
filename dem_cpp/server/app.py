@@ -319,6 +319,7 @@ class SimulationManager:
         os.makedirs(self._runs_root, exist_ok=True)
         self._current_run_dir: Optional[str] = None
         self._current_manifest: Optional[Dict[str, Any]] = None
+        self._current_unit_scale: Optional[Dict[str, Any]] = None
         self._pvd_particles_entries: List[Tuple[float, str]] = []
         self._pvd_mesh_entries: List[Tuple[float, str]] = []
 
@@ -401,11 +402,64 @@ class SimulationManager:
             return not worker.is_alive()
         return True
 
+    @staticmethod
+    def _unit_scale_metadata(
+        project: Dict[str, Any], preset: dem_sim.PresetDefinition
+    ) -> Dict[str, Any]:
+        cm = project.get("customMesh") if isinstance(project, dict) else None
+        cm = cm if isinstance(cm, dict) else {}
+        scale_mode = cm.get("scaleMode")
+        unit_conv = cm.get("unitConversion")
+        mm_per_unit = cm.get("mmPerUnit")
+        is_si = scale_mode == "real-mm" and (
+            unit_conv in ("1000mm-per-m", "1000mm") or mm_per_unit == 1000
+        )
+        bounds = None
+        span = None
+        if preset.mesh_parts:
+            xs: List[float] = []
+            ys: List[float] = []
+            zs: List[float] = []
+            for mp in preset.mesh_parts:
+                v = mp.vertices
+                xs.extend(v[0::3]); ys.extend(v[1::3]); zs.extend(v[2::3])
+            if xs:
+                bounds = {
+                    "minX": min(xs), "maxX": max(xs),
+                    "minY": min(ys), "maxY": max(ys),
+                    "minZ": min(zs), "maxZ": max(zs),
+                }
+                span = [
+                    bounds["maxX"] - bounds["minX"],
+                    bounds["maxY"] - bounds["minY"],
+                    bounds["maxZ"] - bounds["minZ"],
+                ]
+        meta: Dict[str, Any] = {
+            "scaleMode": scale_mode,
+            "unitConversion": unit_conv,
+            "mmPerUnit": mm_per_unit,
+            "unitSchemaVersion": cm.get("unitSchemaVersion"),
+            "legacyUnitFallback": bool(cm.get("legacyUnitFallback", False)),
+            "isSiRealSize": bool(is_si),
+            "meshBoundsM": bounds,
+            "meshSpanM": span,
+        }
+        if preset.mesh_parts and not is_si:
+            meta["warning"] = (
+                "Non-SI CAD scale: internal dimensions do not match real "
+                "meters; gravity/Froude number differ from the apparatus."
+            )
+        return meta
+
     def start_run(self, body: Dict[str, Any]) -> Dict[str, Any]:
         self.stop_sync(timeout_s=5.0)
         run_cfg = body.get("runConfig", {}) or {}
         project = body.get("project", body)
         preset, params = build_preset_and_params_from_dict(project)
+        unit_scale = self._unit_scale_metadata(project, preset)
+        print(f"[DEM][unit] {json.dumps(unit_scale, ensure_ascii=False)}", flush=True)
+        if unit_scale.get("warning"):
+            print(f"[DEM][unit] WARNING: {unit_scale['warning']}", flush=True)
         if preset.initial_fill.enabled:
             print(
                 f"[DEM] start_run initialFill: right={preset.initial_fill.right_count}(type={preset.initial_fill.right_particle_type}) "
@@ -436,6 +490,7 @@ class SimulationManager:
             self.job_id = job_id
             self._current_run_dir = run_dir
             self._current_manifest = None
+            self._current_unit_scale = unit_scale
             self._pvd_particles_entries = []
             self._pvd_mesh_entries = []
             self.error = None
@@ -572,6 +627,7 @@ class SimulationManager:
             "vtpIntervalSec": float(vtp_interval_s),
             "vtpSeriesCount": len(pvd_p),
             "meshSha256": mesh_sha256,
+            "unitScale": self._current_unit_scale,
             "gravity": float(params.gravity),
             "initialRotationAngleDeg": float(getattr(params, "initial_rotation_angle_deg", 0.0)),
             "wallMaterialsCount": len(params.interaction_matrix.wall_materials),

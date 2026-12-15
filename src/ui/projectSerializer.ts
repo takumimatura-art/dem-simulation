@@ -242,9 +242,40 @@ export function serializeProject(input: SerializeProjectInput): string {
         addFloor: input.customMesh.addFloor,
         spawnerLocation: input.customMesh.spawnerLocation,
         dataBase64: arrayBufferToBase64(input.customMesh.rawBuffer),
-        ...(input.customMesh.scaleMode ? { scaleMode: input.customMesh.scaleMode } : {}),
-        ...(input.customMesh.unitConversion
-          ? { unitConversion: input.customMesh.unitConversion }
+        // Unit metadata is always explicit (schema v2) so a saved file can
+        // never be silently reinterpreted at a different scale on reload.
+        scaleMode:
+          input.customMesh.scaleMode ??
+          (input.customMesh.legacyUnitFallback ? 'auto' : 'real-mm'),
+        // mmPerUnit (when explicit positive) is authoritative; keep the
+        // unitConversion label consistent with it.
+        unitConversion:
+          input.customMesh.mmPerUnit === 100
+            ? '100mm-per-unit'
+            : input.customMesh.mmPerUnit === 1
+              ? 'raw-1to1'
+              : input.customMesh.mmPerUnit === 1000
+                ? '1000mm-per-m'
+                : (input.customMesh.unitConversion ??
+                  (input.customMesh.legacyUnitFallback ||
+                  (input.customMesh.scaleMode ?? 'real-mm') === 'auto'
+                    ? '100mm-per-unit'
+                    : '1000mm-per-m')),
+        mmPerUnit:
+          input.customMesh.mmPerUnit !== undefined &&
+          Number.isFinite(input.customMesh.mmPerUnit) &&
+          input.customMesh.mmPerUnit > 0
+            ? Number(input.customMesh.mmPerUnit)
+            : input.customMesh.unitConversion === '100mm-per-unit'
+              ? 100
+              : input.customMesh.unitConversion === 'raw-1to1'
+                ? 1
+                : 1000,
+        unitSchemaVersion: 2,
+        // Preserve legacy restoration across save/reload until the user
+        // explicitly changes scale (which clears the flag in main.ts).
+        ...(input.customMesh.legacyUnitFallback
+          ? { legacyUnitFallback: true }
           : {}),
         ...(input.customMesh.preserveOrigin !== undefined
           ? { preserveOrigin: Boolean(input.customMesh.preserveOrigin) }
@@ -908,8 +939,24 @@ function parseSavedCustomMesh(
     rawMesh.spawnerLocation === 'center' ? 'center' : 'above';
   const scaleRaw = readFinite(rawMesh.scale, 1.0);
   const scale = Math.max(0.1, Math.min(10.0, scaleRaw));
+  const hasUnitSchema =
+    typeof rawMesh.unitSchemaVersion === 'number' &&
+    rawMesh.unitSchemaVersion >= 2;
+  // Pre-schema files (no explicit scaleMode) keep their legacy scale; they
+  // must not be silently migrated to the new SI default on load.
+  const legacyUnitFallback =
+    rawMesh.legacyUnitFallback === true ||
+    (!hasUnitSchema && rawMesh.scaleMode === undefined) ||
+    (!hasUnitSchema &&
+      rawMesh.scaleMode === 'real-mm' &&
+      rawMesh.unitConversion === undefined &&
+      rawMesh.mmPerUnit === undefined);
   const scaleMode =
-    rawMesh.scaleMode === 'real-mm' ? ('real-mm' as const) : ('auto' as const);
+    rawMesh.scaleMode === 'real-mm'
+      ? ('real-mm' as const)
+      : rawMesh.scaleMode === 'auto'
+        ? ('auto' as const)
+        : ('auto' as const);
   const unitConversion =
     rawMesh.unitConversion === '100mm-per-unit' ||
     rawMesh.unitConversion === '1000mm-per-m' ||
@@ -919,6 +966,17 @@ function parseSavedCustomMesh(
   const preserveOrigin =
     rawMesh.preserveOrigin !== undefined
       ? Boolean(rawMesh.preserveOrigin)
+      : undefined;
+  const mmPerUnit =
+    typeof rawMesh.mmPerUnit === 'number' &&
+    Number.isFinite(rawMesh.mmPerUnit) &&
+    rawMesh.mmPerUnit > 0
+      ? Number(rawMesh.mmPerUnit)
+      : undefined;
+  const unitSchemaVersion =
+    typeof rawMesh.unitSchemaVersion === 'number' &&
+    Number.isFinite(rawMesh.unitSchemaVersion)
+      ? Math.round(rawMesh.unitSchemaVersion)
       : undefined;
   const referenceMaxMm =
     typeof rawMesh.referenceMaxMm === 'number' &&
@@ -1003,8 +1061,11 @@ function parseSavedCustomMesh(
       addFloor: rawMesh.addFloor !== undefined ? Boolean(rawMesh.addFloor) : true,
       spawnerLocation,
       dataBase64: rawMesh.dataBase64,
-      ...(rawMesh.scaleMode !== undefined ? { scaleMode } : {}),
+      scaleMode,
       ...(unitConversion ? { unitConversion } : {}),
+      ...(mmPerUnit !== undefined ? { mmPerUnit } : {}),
+      ...(unitSchemaVersion !== undefined ? { unitSchemaVersion } : {}),
+      ...(legacyUnitFallback ? { legacyUnitFallback: true } : {}),
       ...(preserveOrigin !== undefined ? { preserveOrigin } : {}),
       ...(referenceMaxMm !== undefined ? { referenceMaxMm } : {}),
       ...(partRoles ? { partRoles } : {}),
