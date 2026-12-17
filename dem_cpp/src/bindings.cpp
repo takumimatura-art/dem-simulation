@@ -19,10 +19,9 @@ namespace {
 
 template <typename T>
 py::array_t<T> make_1d_copy(const std::vector<T>& src, int count) {
-  py::array_t<T> out(count);
-  auto buf = out.template mutable_unchecked<1>();
-  for (int i = 0; i < count; ++i) {
-    buf(i) = src[i];
+  py::array_t<T> out(py::array::ShapeContainer{static_cast<py::ssize_t>(count)});
+  if (count > 0) {
+    std::copy_n(src.data(), count, out.mutable_data());
   }
   return out;
 }
@@ -134,7 +133,8 @@ PYBIND11_MODULE(dem_sim, m) {
       .value("RotateY", MeshMotionMode::RotateY)
       .value("RotateZ", MeshMotionMode::RotateZ)
       .value("VibrateX", MeshMotionMode::VibrateX)
-      .value("VibrateY", MeshMotionMode::VibrateY);
+      .value("VibrateY", MeshMotionMode::VibrateY)
+      .value("TranslateY", MeshMotionMode::TranslateY);
 
   py::enum_<ZoneShape>(m, "ZoneShape")
       .value("Box", ZoneShape::Box)
@@ -384,6 +384,7 @@ PYBIND11_MODULE(dem_sim, m) {
       .def_readwrite("mesh_motion_mode", &SimParams::mesh_motion_mode)
       .def_readwrite("mesh_motion_speed", &SimParams::mesh_motion_speed)
       .def_readwrite("mesh_vibration_amp", &SimParams::mesh_vibration_amp)
+      .def_readwrite("mesh_translate_distance_m", &SimParams::mesh_translate_distance_m)
       .def_readwrite("initial_rotation_angle_deg", &SimParams::initial_rotation_angle_deg)
       .def_readwrite("seed", &SimParams::seed)
       .def_readwrite("enable_openmp", &SimParams::enable_openmp)
@@ -599,7 +600,10 @@ PYBIND11_MODULE(dem_sim, m) {
            py::arg("type") = 0,
            py::arg("vx") = 0.0, py::arg("vy") = 0.0, py::arg("vz") = 0.0,
            py::arg("wx") = 0.0, py::arg("wy") = 0.0, py::arg("wz") = 0.0,
-           py::arg("radius_override") = -1.0)
+           py::arg("radius_override") = -1.0,
+           py::arg("is_fixed") = false)
+      .def("set_particle_fixed", &DEMSolver::set_particle_fixed,
+           py::arg("idx"), py::arg("fixed"))
       .def("spawn_cluster", &DEMSolver::spawn_cluster,
            py::arg("cx"), py::arg("cy"), py::arg("cz"),
            py::arg("cluster_radius"), py::arg("count"), py::arg("type_b_ratio") = 0.0)
@@ -635,6 +639,9 @@ PYBIND11_MODULE(dem_sim, m) {
       })
       .def("get_types", [](const DEMSolver& s) {
         return make_1d_copy(s.buffers().type, s.buffers().count);
+      })
+      .def("get_is_fixed", [](const DEMSolver& s) {
+        return make_1d_copy(s.buffers().is_fixed, s.buffers().count);
       })
       .def("get_positions", [](const DEMSolver& s) {
         const auto& b = s.buffers();

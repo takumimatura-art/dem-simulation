@@ -45,6 +45,7 @@ enum class MeshMotionMode : int {
   RotateZ = 3,
   VibrateX = 4,
   VibrateY = 5,
+  TranslateY = 6,
 };
 
 enum class ZoneShape : int {
@@ -336,8 +337,9 @@ struct SimParams {
   double inflow_rate = 0.0;                 // [particles/s] when spawn point uses global rate
   double drum_speed = 0.0;                  // [rad/s] for analytical rotating drum
   MeshMotionMode mesh_motion_mode = MeshMotionMode::None;
-  double mesh_motion_speed = 0.0;           // [rad/s] for Rotate*, [Hz] for Vibrate*
+  double mesh_motion_speed = 0.0;           // [rad/s] for Rotate*, [Hz] for Vibrate*, [m/s] for TranslateY
   double mesh_vibration_amp = 0.0;          // [m]
+  double mesh_translate_distance_m = 0.0;   // [m] target +Y displacement for TranslateY (<=0 disables)
   double initial_rotation_angle_deg = 0.0;  // [deg] initial rotation phase angle for rotating mesh/drum
 
   uint64_t seed = 20261124ULL;
@@ -368,6 +370,7 @@ struct ParticleBuffers {
   std::vector<double> contact_force;
   std::vector<double> birth_time;
   std::vector<uint8_t> type;
+  std::vector<uint8_t> is_fixed;
 
   // Per-particle spatial zone & trajectory state
   std::vector<int32_t> current_zone_id;
@@ -402,6 +405,7 @@ struct ParticleBuffers {
     contact_force.resize(cap, 0.0);
     birth_time.resize(cap, 0.0);
     type.resize(cap, 0);
+    is_fixed.resize(cap, 0);
     current_zone_id.resize(cap, -1);
     last_stable_zone_id.resize(cap, -1);
     origin_zone_id.resize(cap, -1);

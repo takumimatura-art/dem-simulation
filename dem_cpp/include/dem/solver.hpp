@@ -65,7 +65,10 @@ public:
                       int type = 0,
                       double vx = 0.0, double vy = 0.0, double vz = 0.0,
                       double wx = 0.0, double wy = 0.0, double wz = 0.0,
-                      double radius_override = -1.0);
+                      double radius_override = -1.0,
+                      bool is_fixed = false);
+
+  void set_particle_fixed(int idx, bool fixed);
 
   int spawn_cluster(double cx, double cy, double cz,
                     double cluster_radius, int count,

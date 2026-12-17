@@ -503,3 +503,51 @@ def test_wall_materials_initial_angle_type_c_rolling_and_fallback(tmp_path):
     assert axial_csv.exists()
     assert "count_fraction" in axial_csv.read_text(encoding="utf-8-sig")
 
+
+
+def test_translate_y_and_fixed_particles_python_api():
+    preset = dem_sim.PresetDefinition()
+    preset.id = dem_sim.PresetId.CustomMesh
+    b = dem_sim.DomainBounds3D()
+    b.min_x, b.max_x = -0.2, 0.2
+    b.min_y, b.max_y = -0.1, 0.3
+    b.min_z, b.max_z = -0.2, 0.2
+    preset.bounds = b
+    mp = dem_sim.MeshPart3D()
+    mp.name = "cylinder_plate"
+    mp.is_stationary = False
+    mp.vertices = [
+        -0.05, 0.0, -0.05,   0.05, 0.0, -0.05,   0.05, 0.0,  0.05,
+        -0.05, 0.0, -0.05,   0.05, 0.0,  0.05,  -0.05, 0.0,  0.05,
+    ]
+    preset.mesh_parts = [mp]
+
+    params = dem_sim.SimParams()
+    params.preset_id = dem_sim.PresetId.CustomMesh
+    params.mesh_motion_mode = dem_sim.MeshMotionMode.TranslateY
+    params.mesh_motion_speed = 0.04
+    params.mesh_translate_distance_m = 0.01
+    params.gravity = 0.0
+    params.fixed_dt_sub = 1.0e-5
+    params.settling.enabled = False
+    params.particle_types[0].base_radius = 0.002989
+    params.particle_types[0].density = 1012.0
+
+    solver = dem_sim.DEMSolver(preset, params, 32)
+    assert solver.spawn_particle(0.0, 0.0, 0.0, 0, is_fixed=True)
+    assert solver.spawn_particle(0.02, 0.01, 0.0, 0)
+    solver.set_particle_fixed(1, True)
+    flags = solver.get_is_fixed()
+    assert flags.tolist() == [1, 1]
+
+    solver.set_particle_fixed(1, False)
+    assert solver.get_is_fixed().tolist() == [1, 0]
+
+    ckpt = solver.create_checkpoint()
+    solver.step_substeps(30000, 1.0e-5, params)  # 0.3 s -> clamped at 0.01 m
+    assert solver.get_mesh_transform().pos_y == pytest.approx(0.01)
+    assert solver.get_positions()[0, 1] == pytest.approx(0.0)
+    assert solver.get_stats().rpm == pytest.approx(0.0)
+
+    solver.restore_checkpoint(ckpt, params)
+    assert solver.get_is_fixed().tolist() == [1, 0]

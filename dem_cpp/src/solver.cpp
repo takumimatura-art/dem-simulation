@@ -661,7 +661,8 @@ bool DEMSolver::spawn_particle(double x, double y, double z,
                                int type,
                                double vx, double vy, double vz,
                                double wx, double wy, double wz,
-                               double radius_override) {
+                               double radius_override,
+                               bool is_fixed) {
   if (buf_.count >= buf_.capacity) {
     const int new_cap = buf_.capacity * 2;
     buf_.reserve(new_cap);
@@ -688,12 +689,12 @@ bool DEMSolver::spawn_particle(double x, double y, double z,
   buf_.x[idx] = x;
   buf_.y[idx] = y;
   buf_.z[idx] = z;
-  buf_.vx[idx] = vx;
-  buf_.vy[idx] = vy;
-  buf_.vz[idx] = vz;
-  buf_.wx[idx] = wx;
-  buf_.wy[idx] = wy;
-  buf_.wz[idx] = wz;
+  buf_.vx[idx] = is_fixed ? 0.0 : vx;
+  buf_.vy[idx] = is_fixed ? 0.0 : vy;
+  buf_.vz[idx] = is_fixed ? 0.0 : vz;
+  buf_.wx[idx] = is_fixed ? 0.0 : wx;
+  buf_.wy[idx] = is_fixed ? 0.0 : wy;
+  buf_.wz[idx] = is_fixed ? 0.0 : wz;
 
   std::uniform_real_distribution<double> u01(0.0, 1.0);
   const double u1 = u01(rng_);
@@ -707,18 +708,24 @@ bool DEMSolver::spawn_particle(double x, double y, double z,
 
   buf_.radius[idx] = r;
   buf_.mass[idx] = m;
-  buf_.inv_mass[idx] = 1.0 / m;
-  buf_.inv_inertia[idx] = 1.0 / inertia;
+  buf_.inv_mass[idx] = is_fixed ? 0.0 : (1.0 / m);
+  buf_.inv_inertia[idx] = is_fixed ? 0.0 : (1.0 / inertia);
   buf_.type[idx] = static_cast<uint8_t>(safe_type);
+  buf_.is_fixed[idx] = is_fixed ? uint8_t{1} : uint8_t{0};
   buf_.contact_force[idx] = 0.0;
   buf_.birth_time[idx] = sim_time_;
 
-  fx_[idx] = -params_.air_drag * m * vx;
-  fy_[idx] = -m * params_.gravity - params_.air_drag * m * vy;
-  fz_[idx] = -params_.air_drag * m * vz;
-  tx_[idx] = -params_.air_drag * inertia * wx;
-  ty_[idx] = -params_.air_drag * inertia * wy;
-  tz_[idx] = -params_.air_drag * inertia * wz;
+  if (is_fixed) {
+    fx_[idx] = fy_[idx] = fz_[idx] = 0.0;
+    tx_[idx] = ty_[idx] = tz_[idx] = 0.0;
+  } else {
+    fx_[idx] = -params_.air_drag * m * vx;
+    fy_[idx] = -m * params_.gravity - params_.air_drag * m * vy;
+    fz_[idx] = -params_.air_drag * m * vz;
+    tx_[idx] = -params_.air_drag * inertia * wx;
+    ty_[idx] = -params_.air_drag * inertia * wy;
+    tz_[idx] = -params_.air_drag * inertia * wz;
+  }
 
   prev_x_[idx] = x;
   prev_y_[idx] = y;
@@ -730,6 +737,26 @@ bool DEMSolver::spawn_particle(double x, double y, double z,
   tracker_.on_particle_spawned(buf_, idx, sim_time_);
   needs_pair_rebuild_ = true;
   return true;
+}
+
+void DEMSolver::set_particle_fixed(int idx, bool fixed) {
+  if (idx < 0 || idx >= buf_.count) return;
+  buf_.is_fixed[idx] = fixed ? uint8_t{1} : uint8_t{0};
+  if (fixed) {
+    buf_.inv_mass[idx] = 0.0;
+    buf_.inv_inertia[idx] = 0.0;
+    buf_.vx[idx] = buf_.vy[idx] = buf_.vz[idx] = 0.0;
+    buf_.wx[idx] = buf_.wy[idx] = buf_.wz[idx] = 0.0;
+    fx_[idx] = fy_[idx] = fz_[idx] = 0.0;
+    tx_[idx] = ty_[idx] = tz_[idx] = 0.0;
+    buf_.contact_force[idx] = 0.0;
+  } else {
+    const double m = buf_.mass[idx];
+    const double r = buf_.radius[idx];
+    const double inertia = 0.4 * m * r * r;
+    buf_.inv_mass[idx] = m > 0.0 ? (1.0 / m) : 0.0;
+    buf_.inv_inertia[idx] = inertia > 0.0 ? (1.0 / inertia) : 0.0;
+  }
 }
 
 int DEMSolver::spawn_cluster(double cx, double cy, double cz,
@@ -1410,6 +1437,7 @@ void DEMSolver::swap_particle(int dst, int src) {
   buf_.contact_force[dst] = buf_.contact_force[src];
   buf_.birth_time[dst] = buf_.birth_time[src];
   buf_.type[dst] = buf_.type[src];
+  buf_.is_fixed[dst] = buf_.is_fixed[src];
   buf_.current_zone_id[dst] = buf_.current_zone_id[src];
   buf_.last_stable_zone_id[dst] = buf_.last_stable_zone_id[src];
   buf_.origin_zone_id[dst] = buf_.origin_zone_id[src];
@@ -1440,6 +1468,10 @@ void DEMSolver::remove_out_of_bounds() {
   bool removed = false;
   int i = 0;
   while (i < buf_.count) {
+    if (buf_.is_fixed[i]) {
+      ++i;
+      continue;
+    }
     const double px = buf_.x[i], py = buf_.y[i], pz = buf_.z[i];
     if (px < min_x || px > max_x || py < min_y || py > max_y || pz < min_z || pz > max_z) {
       const int last = buf_.count - 1;
@@ -2093,6 +2125,31 @@ double DEMSolver::step_substep(double dt_sub, bool track_contact_force, double a
         mesh_transform_.pos_x = mesh_transform_.pos_y = mesh_transform_.pos_z = 0.0;
         mesh_vx_ = mesh_vy_ = mesh_vz_ = 0.0;
       }
+    } else if (mode == MeshMotionMode::TranslateY) {
+      mesh_transform_.rot_x = mesh_transform_.rot_y = mesh_transform_.rot_z = 0.0;
+      mesh_wx_ = mesh_wy_ = mesh_wz_ = 0.0;
+      mesh_rot_axis_ = 0;
+      mesh_cos_ = 1.0;
+      mesh_sin_ = 0.0;
+      mesh_vx_ = 0.0;
+      mesh_vz_ = 0.0;
+      const double target_dist = params_.mesh_translate_distance_m;
+      const double v_req = params_.mesh_motion_speed * ramp;
+      if (v_req > 0.0 && target_dist > 0.0 && mesh_transform_.pos_y < target_dist) {
+        const double remaining = target_dist - mesh_transform_.pos_y;
+        const double step_dy = v_req * dt_sub;
+        if (step_dy >= remaining) {
+          mesh_transform_.pos_y = target_dist;
+          mesh_vy_ = (dt_sub > 0.0) ? (remaining / dt_sub) : 0.0;
+          mesh_disp_accum_ += std::abs(remaining);
+        } else {
+          mesh_transform_.pos_y += step_dy;
+          mesh_vy_ = v_req;
+          mesh_disp_accum_ += std::abs(step_dy);
+        }
+      } else {
+        mesh_vy_ = 0.0;
+      }
     } else {
       mesh_vx_ = mesh_vy_ = mesh_vz_ = 0.0;
       mesh_wx_ = mesh_wy_ = mesh_wz_ = 0.0;
@@ -2117,6 +2174,11 @@ double DEMSolver::step_substep(double dt_sub, bool track_contact_force, double a
   double max_half_speed_sq = 0.0;
 #pragma omp parallel for if(int_threads > 1) num_threads(int_threads) schedule(static) reduction(max : max_half_speed_sq)
   for (int i = 0; i < count; ++i) {
+    if (buf_.is_fixed[i]) {
+      buf_.vx[i] = buf_.vy[i] = buf_.vz[i] = 0.0;
+      buf_.wx[i] = buf_.wy[i] = buf_.wz[i] = 0.0;
+      continue;
+    }
     const double im = buf_.inv_mass[i];
     const double ii = buf_.inv_inertia[i];
     const double hvx = buf_.vx[i] + fx_[i] * im * half_dt;
@@ -2293,6 +2355,10 @@ double DEMSolver::step_substep(double dt_sub, bool track_contact_force, double a
     for (size_t k = 0; k < wall_pair_i_.size(); ++k) {
       const int p_idx = wall_pair_w_[k];
       const int i = wall_pair_i_[k];
+      if (buf_.is_fixed[i]) {
+        wall_pair_hist_[k] = ContactHistoryState{};
+        continue;
+      }
       const auto& prim = prims_[p_idx];
       const double px = buf_.x[i], py = buf_.y[i], pz = buf_.z[i], r = buf_.radius[i];
 
@@ -2437,6 +2503,7 @@ double DEMSolver::step_substep(double dt_sub, bool track_contact_force, double a
                                          int64_t& local_dedups,
                                          double& local_mfx, double& local_mfy, double& local_mfz,
                                          double& local_mtx, double& local_mty, double& local_mtz) {
+    if (buf_.is_fixed[i]) return;
     uint64_t seen_feats[64];
     int seen_cnt = 0;
 
@@ -2616,6 +2683,12 @@ double DEMSolver::step_substep(double dt_sub, bool track_contact_force, double a
       // (A) Reset forces & apply gravity + air drag at half-step velocity
 #pragma omp for schedule(static)
       for (int i = 0; i < count; ++i) {
+        if (buf_.is_fixed[i]) {
+          fx_[i] = fy_[i] = fz_[i] = 0.0;
+          tx_[i] = ty_[i] = tz_[i] = 0.0;
+          if (track_contact_force) buf_.contact_force[i] = 0.0;
+          continue;
+        }
         const double m = buf_.mass[i];
         fx_[i] = -drag * m * buf_.vx[i];
         fy_[i] = -m * grav - drag * m * buf_.vy[i];
@@ -2645,6 +2718,12 @@ double DEMSolver::step_substep(double dt_sub, bool track_contact_force, double a
         for (int k = 0; k < pair_count; ++k) {
           const int i = pair_i_[k];
           const int j = pair_j_[k];
+          const bool fix_i = buf_.is_fixed[i] != 0;
+          const bool fix_j = buf_.is_fixed[j] != 0;
+          if (fix_i && fix_j) {
+            pair_hist_[k] = ContactHistoryState{};
+            continue;
+          }
           const double dx = buf_.x[j] - buf_.x[i];
           const double dy = buf_.y[j] - buf_.y[i];
           const double dz = buf_.z[j] - buf_.z[i];
@@ -2683,7 +2762,9 @@ double DEMSolver::step_substep(double dt_sub, bool track_contact_force, double a
           ci.nx = nx; ci.ny = ny; ci.nz = nz;
           ci.overlap = overlap;
           ci.r_eff = (ri * rj) / rad_sum;
-          ci.m_eff = (buf_.mass[i] * buf_.mass[j]) / (buf_.mass[i] + buf_.mass[j]);
+          ci.m_eff = fix_i ? buf_.mass[j]
+                           : (fix_j ? buf_.mass[i]
+                                    : (buf_.mass[i] * buf_.mass[j]) / (buf_.mass[i] + buf_.mass[j]));
           ci.inv_i_eff = buf_.inv_inertia[i] + buf_.inv_inertia[j];
           ci.dvx = dvx; ci.dvy = dvy; ci.dvz = dvz;
           ci.v_rel_x = dvx + (swy * nz - swz * ny);
@@ -2782,6 +2863,7 @@ double DEMSolver::step_substep(double dt_sub, bool track_contact_force, double a
       // (E) Velocity Verlet Pass 3: second half-step velocity/angular velocity update
 #pragma omp for schedule(static)
       for (int i = 0; i < count; ++i) {
+        if (buf_.is_fixed[i]) continue;
         const double im = buf_.inv_mass[i];
         const double ii = buf_.inv_inertia[i];
         buf_.vx[i] += fx_[i] * im * half_dt;
@@ -2796,6 +2878,12 @@ double DEMSolver::step_substep(double dt_sub, bool track_contact_force, double a
   } else {
     // Single-threaded fast path
     for (int i = 0; i < count; ++i) {
+      if (buf_.is_fixed[i]) {
+        fx_[i] = fy_[i] = fz_[i] = 0.0;
+        tx_[i] = ty_[i] = tz_[i] = 0.0;
+        if (track_contact_force) buf_.contact_force[i] = 0.0;
+        continue;
+      }
       const double m = buf_.mass[i];
       fx_[i] = -drag * m * buf_.vx[i];
       fy_[i] = -m * grav - drag * m * buf_.vy[i];
@@ -2810,6 +2898,12 @@ double DEMSolver::step_substep(double dt_sub, bool track_contact_force, double a
     for (int k = 0; k < pair_count; ++k) {
       const int i = pair_i_[k];
       const int j = pair_j_[k];
+      const bool fix_i = buf_.is_fixed[i] != 0;
+      const bool fix_j = buf_.is_fixed[j] != 0;
+      if (fix_i && fix_j) {
+        pair_hist_[k] = ContactHistoryState{};
+        continue;
+      }
       const double dx = buf_.x[j] - buf_.x[i];
       const double dy = buf_.y[j] - buf_.y[i];
       const double dz = buf_.z[j] - buf_.z[i];
@@ -2848,7 +2942,9 @@ double DEMSolver::step_substep(double dt_sub, bool track_contact_force, double a
       ci.nx = nx; ci.ny = ny; ci.nz = nz;
       ci.overlap = overlap;
       ci.r_eff = (ri * rj) / rad_sum;
-      ci.m_eff = (buf_.mass[i] * buf_.mass[j]) / (buf_.mass[i] + buf_.mass[j]);
+      ci.m_eff = fix_i ? buf_.mass[j]
+                       : (fix_j ? buf_.mass[i]
+                                : (buf_.mass[i] * buf_.mass[j]) / (buf_.mass[i] + buf_.mass[j]));
       ci.inv_i_eff = buf_.inv_inertia[i] + buf_.inv_inertia[j];
       ci.dvx = dvx; ci.dvy = dvy; ci.dvz = dvz;
       ci.v_rel_x = dvx + (swy * nz - swz * ny);
@@ -2910,6 +3006,7 @@ double DEMSolver::step_substep(double dt_sub, bool track_contact_force, double a
     }
 
     for (int i = 0; i < count; ++i) {
+      if (buf_.is_fixed[i]) continue;
       const double im = buf_.inv_mass[i];
       const double ii = buf_.inv_inertia[i];
       buf_.vx[i] += fx_[i] * im * half_dt;
@@ -3057,7 +3154,10 @@ SimStats DEMSolver::step_substeps(int num_substeps, double dt_sub, const SimPara
               converged = true;
             } else {
               double sum_v2 = 0.0, sum_ke = 0.0, sum_mass = 0.0;
+              int n_free = 0;
               for (int i = 0; i < n; ++i) {
+                if (buf_.is_fixed[i]) continue;
+                ++n_free;
                 const double v2 = buf_.vx[i] * buf_.vx[i] + buf_.vy[i] * buf_.vy[i] + buf_.vz[i] * buf_.vz[i];
                 const double w2 = buf_.wx[i] * buf_.wx[i] + buf_.wy[i] * buf_.wy[i] + buf_.wz[i] * buf_.wz[i];
                 sum_v2 += v2;
@@ -3065,9 +3165,9 @@ SimStats DEMSolver::step_substeps(int num_substeps, double dt_sub, const SimPara
             sum_mass += buf_.mass[i];
                 sum_mass += buf_.mass[i];
               }
-              const double v_rms = std::sqrt(sum_v2 / n);
-              const double mean_ke = sum_ke / n;
-              const double mean_mass = sum_mass / n;
+              const double v_rms = (n_free > 0) ? std::sqrt(sum_v2 / n_free) : 0.0;
+              const double mean_ke = (n_free > 0) ? (sum_ke / n_free) : 0.0;
+              const double mean_mass = (n_free > 0) ? (sum_mass / n_free) : 0.0;
               const double v_thr = params_.settling.velocity_threshold_m_s;
               const double ke_tol = (params_.settling.ke_per_particle_tol_j > 0.0)
                                         ? params_.settling.ke_per_particle_tol_j
@@ -3094,15 +3194,18 @@ SimStats DEMSolver::step_substeps(int num_substeps, double dt_sub, const SimPara
           converged = true;
         } else {
           double sum_v2 = 0.0, sum_ke = 0.0, sum_mass = 0.0;
+          int n_free = 0;
           for (int i = 0; i < n; ++i) {
+            if (buf_.is_fixed[i]) continue;
+            ++n_free;
             const double v2 = buf_.vx[i] * buf_.vx[i] + buf_.vy[i] * buf_.vy[i] + buf_.vz[i] * buf_.vz[i];
             const double w2 = buf_.wx[i] * buf_.wx[i] + buf_.wy[i] * buf_.wy[i] + buf_.wz[i] * buf_.wz[i];
             sum_v2 += v2;
             sum_ke += 0.5 * buf_.mass[i] * v2 + 0.5 * (1.0 / buf_.inv_inertia[i]) * w2;
           }
-          const double v_rms = std::sqrt(sum_v2 / n);
-          const double mean_ke = sum_ke / n;
-          const double mean_mass = sum_mass / n;
+          const double v_rms = (n_free > 0) ? std::sqrt(sum_v2 / n_free) : 0.0;
+          const double mean_ke = (n_free > 0) ? (sum_ke / n_free) : 0.0;
+          const double mean_mass = (n_free > 0) ? (sum_mass / n_free) : 0.0;
           const double v_thr = params_.settling.velocity_threshold_m_s;
           const double ke_tol = (params_.settling.ke_per_particle_tol_j > 0.0)
                                     ? params_.settling.ke_per_particle_tol_j
@@ -3126,7 +3229,8 @@ SimStats DEMSolver::step_substeps(int num_substeps, double dt_sub, const SimPara
             : drum_angle_;
     const double rot_angle = raw_rot_angle - init_rad;
     const double omega =
-        (!mesh_bvh_.empty() && params_.mesh_motion_mode != MeshMotionMode::None)
+        (!mesh_bvh_.empty() && params_.mesh_motion_mode != MeshMotionMode::None &&
+         params_.mesh_motion_mode != MeshMotionMode::TranslateY)
             ? params_.mesh_motion_speed
             : (preset_.has_rotating_drum ? params_.drum_speed : 0.0);
     const double fr = compute_froude_number();
@@ -3180,6 +3284,7 @@ EnergyMomentumStats DEMSolver::compute_energy_momentum() const {
   const double grav = params_.gravity;
 
   for (int i = 0; i < buf_.count; ++i) {
+    if (buf_.is_fixed[i]) continue;
     const double m = buf_.mass[i];
     const double inert = 1.0 / buf_.inv_inertia[i];
     const Eigen::Vector3d r(buf_.x[i], buf_.y[i], buf_.z[i]);
@@ -3218,7 +3323,8 @@ SimStats DEMSolver::get_stats() const {
   const double omega =
       (phase_ == SolverPhase::Settling)
           ? 0.0
-          : ((!mesh_bvh_.empty() && params_.mesh_motion_mode != MeshMotionMode::None)
+          : ((!mesh_bvh_.empty() && params_.mesh_motion_mode != MeshMotionMode::None &&
+              params_.mesh_motion_mode != MeshMotionMode::TranslateY)
                  ? params_.mesh_motion_speed
                  : (preset_.has_rotating_drum ? params_.drum_speed : 0.0));
   st.completed_revolutions = tracker_.completed_revolutions();

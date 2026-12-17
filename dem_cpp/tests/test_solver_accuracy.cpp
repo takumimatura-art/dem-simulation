@@ -450,3 +450,165 @@ TEST(SolverAccuracyTest, AxialDistributionAndDeadEndRetentionMetrics) {
 }
 
 } // namespace dem
+
+TEST(SolverAccuracyTest, MeshTranslateYMovesAfterSettlingAndStopsAtTargetDistance) {
+  dem::PresetDefinition p;
+  p.id = dem::PresetId::CustomMesh;
+  p.bounds = {-0.2, 0.2, -0.1, 0.3, -0.2, 0.2};
+  dem::MeshPart3D plate;
+  plate.name = "lifting_plate";
+  plate.is_stationary = false;
+  plate.vertices = {
+      -0.05, 0.0, -0.05,   0.05, 0.0, -0.05,   0.05, 0.0,  0.05,
+      -0.05, 0.0, -0.05,   0.05, 0.0,  0.05,  -0.05, 0.0,  0.05,
+  };
+  p.mesh_parts = {plate};
+
+  const double r = 0.002989;
+  const double v_lift = 0.05;     // 50 mm/s
+  const double target_y = 0.015;  // 15 mm lift
+  const double dt_sub = 1.0e-5;
+
+  dem::SimParams params;
+  params.preset_id = dem::PresetId::CustomMesh;
+  params.mesh_motion_mode = dem::MeshMotionMode::TranslateY;
+  params.mesh_motion_speed = v_lift;
+  params.mesh_translate_distance_m = target_y;
+  params.gravity = 0.0;
+  params.air_drag = 0.0;
+  params.fixed_dt_sub = dt_sub;
+  params.max_substeps = 50000;
+  params.settling.enabled = true;
+  params.settling.min_settling_time_s = 0.005;
+  params.settling.max_settling_time_s = 0.01;
+  params.settling.velocity_threshold_m_s = -1.0;
+  params.settling.ke_per_particle_tol_j = -1.0;
+  params.settling.ramp_up_time_s = 0.0;
+  params.particle_types[0].enabled = true;
+  params.particle_types[0].base_radius = r;
+  params.particle_types[0].density = 1012.0;
+  params.particle_types[0].youngs_modulus = 1.0e7;
+  params.particle_types[0].poisson_ratio = 0.35;
+  for (auto& wp : params.interaction_matrix.wall_pairs) {
+    wp.restitution = 0.9;
+    wp.sliding_friction = 0.0;
+    wp.rolling_friction = 0.0;
+  }
+
+  dem::DEMSolver solver(p, params);
+  // Spawn a free particle resting just above the lifting plate
+  ASSERT_TRUE(solver.spawn_particle(0.0, r + 2.0e-5, 0.0, 0, 0.0, 0.0, 0.0));
+
+  // During settling, mesh must stay at pos_y == 0
+  solver.step_substeps(200, dt_sub, params); // 2 ms
+  EXPECT_EQ(solver.phase(), dem::SolverPhase::Settling);
+  EXPECT_DOUBLE_EQ(solver.mesh_transform().pos_y, 0.0);
+
+  // Switch to active phase and advance partway (0.1 s -> 5 mm)
+  solver.begin_active_transport_phase();
+  solver.step_substeps(10000, dt_sub, params);
+  EXPECT_NEAR(solver.mesh_transform().pos_y, 0.005, 1e-6);
+  EXPECT_DOUBLE_EQ(solver.get_stats().rpm, 0.0);
+  // Particle must have been pushed upward by mesh_vy_
+  EXPECT_GT(solver.buffers().y[0], r + 0.004);
+  EXPECT_GT(solver.buffers().vy[0], 0.0);
+
+  // Advance well past target distance (0.4 s total -> clamped at 15 mm)
+  solver.step_substeps(30000, dt_sub, params);
+  EXPECT_DOUBLE_EQ(solver.mesh_transform().pos_y, target_y);
+}
+
+TEST(SolverAccuracyTest, FixedParticleStaysImmobileActsAsInfiniteMassAndSurvivesCheckpointAndSwap) {
+  const double r = 0.002989;
+  const double rho = 1012.0;
+  const double e_target = 0.999;
+  const double v_in = 0.40;
+  const double dt_sub = 1.0e-6;
+
+  dem::PresetDefinition p;
+  p.id = dem::PresetId::CustomMesh;
+  p.bounds = {-0.5, 0.5, -0.5, 0.5, -0.5, 0.5};
+
+  dem::SimParams params;
+  params.gravity = 9.80665;
+  params.air_drag = 0.0;
+  params.fixed_dt_sub = dt_sub;
+  params.max_substeps = 50000;
+  params.contact_model = dem::ContactModel::HertzMindlin;
+  params.enable_kn_cap = false;
+  params.enable_depenetration = false;
+  params.particle_types[0].enabled = true;
+  params.particle_types[0].base_radius = r;
+  params.particle_types[0].density = rho;
+  params.particle_types[0].youngs_modulus = 1.0e7;
+  params.particle_types[0].poisson_ratio = 0.35;
+  for (auto& pp : params.interaction_matrix.particle_pairs) {
+    pp.restitution = e_target;
+    pp.sliding_friction = 0.0;
+    pp.rolling_friction = 0.0;
+  }
+
+  // Case A: Infinite-mass elastic rebound off fixed particle (zero gravity)
+  params.gravity = 0.0;
+  dem::DEMSolver solver(p, params);
+  ASSERT_TRUE(solver.spawn_particle(0.0, 0.0, 0.0, 0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, -1.0, true));
+  ASSERT_TRUE(solver.spawn_particle(2.0 * r + 5.0e-6, 0.0, 0.0, 0, 0.0, 0.0, 0.0));
+  solver.set_particle_fixed(1, true); // second fixed particle (tests fixed-fixed pair skip)
+  ASSERT_TRUE(solver.spawn_particle(0.0, 2.0 * r + 5.0e-6, 0.0, 0, 0.0, -v_in, 0.0));
+
+  EXPECT_EQ(solver.buffers().is_fixed[0], 1);
+  EXPECT_EQ(solver.buffers().is_fixed[1], 1);
+  EXPECT_EQ(solver.buffers().is_fixed[2], 0);
+  EXPECT_DOUBLE_EQ(solver.buffers().inv_mass[0], 0.0);
+  EXPECT_DOUBLE_EQ(solver.buffers().inv_inertia[0], 0.0);
+
+  solver.step_substeps(2000, dt_sub, params); // 2 ms through full contact
+  // Fixed particles must remain exactly at origin / initial pos with zero velocity
+  EXPECT_DOUBLE_EQ(solver.buffers().x[0], 0.0);
+  EXPECT_DOUBLE_EQ(solver.buffers().y[0], 0.0);
+  EXPECT_DOUBLE_EQ(solver.buffers().vx[0], 0.0);
+  EXPECT_DOUBLE_EQ(solver.buffers().vy[0], 0.0);
+  EXPECT_DOUBLE_EQ(solver.buffers().wy[0], 0.0);
+  EXPECT_DOUBLE_EQ(solver.buffers().vy[1], 0.0);
+
+  // Free particle rebounds at e_target * v_in (infinite-mass wall behavior)
+  const double v_out = solver.buffers().vy[2];
+  EXPECT_NEAR(v_out / v_in, e_target, 0.01);
+
+  // Energy/momentum must be finite and exclude fixed particles
+  const auto em = solver.compute_energy_momentum();
+  EXPECT_TRUE(std::isfinite(em.total_mechanical_energy));
+  EXPECT_TRUE(std::isfinite(em.angular_momentum.z));
+  EXPECT_GT(em.translational_ke, 0.0);
+
+  // Checkpoint save/restore preserves is_fixed
+  const auto ckpt = solver.create_checkpoint();
+  solver.set_particle_fixed(0, false);
+  EXPECT_EQ(solver.buffers().is_fixed[0], 0);
+  solver.restore_checkpoint(ckpt, params);
+  EXPECT_EQ(solver.buffers().is_fixed[0], 1);
+  EXPECT_EQ(solver.buffers().is_fixed[1], 1);
+  EXPECT_EQ(solver.buffers().is_fixed[2], 0);
+  EXPECT_DOUBLE_EQ(solver.buffers().inv_mass[0], 0.0);
+
+  // Out-of-bounds removal swaps the last particle into removed slots while preserving is_fixed
+  // Spawn a free particle outside bounds at idx 0? Instead push free idx 2 outside bounds and add fixed idx 3.
+  ASSERT_TRUE(solver.spawn_particle(0.05, 0.0, 0.0, 0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, -1.0, true));
+  const int64_t fixed_id_last = solver.buffers().id[3];
+  solver.mutable_buffers().x[2] = 100.0; // out of bounds
+  solver.step_substeps(1, dt_sub, params); // trigger remove_out_of_bounds via step() below
+  solver.step(1.0e-5, params);
+  EXPECT_EQ(solver.buffers().count, 3);
+  EXPECT_EQ(solver.buffers().id[2], fixed_id_last);
+  EXPECT_EQ(solver.buffers().is_fixed[2], 1);
+  EXPECT_DOUBLE_EQ(solver.buffers().inv_mass[2], 0.0);
+
+  // Settling converges cleanly when all remaining particles are fixed
+  params.settling.enabled = true;
+  params.settling.min_settling_time_s = 0.0;
+  params.settling.max_settling_time_s = 1.0;
+  dem::DEMSolver s2(p, params);
+  ASSERT_TRUE(s2.spawn_particle(0.0, 0.0, 0.0, 0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, -1.0, true));
+  s2.step(1.0e-4, params);
+  EXPECT_EQ(s2.phase(), dem::SolverPhase::Active);
+}
