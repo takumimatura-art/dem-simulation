@@ -3162,7 +3162,6 @@ SimStats DEMSolver::step_substeps(int num_substeps, double dt_sub, const SimPara
                 const double w2 = buf_.wx[i] * buf_.wx[i] + buf_.wy[i] * buf_.wy[i] + buf_.wz[i] * buf_.wz[i];
                 sum_v2 += v2;
                 sum_ke += 0.5 * buf_.mass[i] * v2 + 0.5 * (1.0 / buf_.inv_inertia[i]) * w2;
-            sum_mass += buf_.mass[i];
                 sum_mass += buf_.mass[i];
               }
               const double v_rms = (n_free > 0) ? std::sqrt(sum_v2 / n_free) : 0.0;
@@ -3202,6 +3201,7 @@ SimStats DEMSolver::step_substeps(int num_substeps, double dt_sub, const SimPara
             const double w2 = buf_.wx[i] * buf_.wx[i] + buf_.wy[i] * buf_.wy[i] + buf_.wz[i] * buf_.wz[i];
             sum_v2 += v2;
             sum_ke += 0.5 * buf_.mass[i] * v2 + 0.5 * (1.0 / buf_.inv_inertia[i]) * w2;
+            sum_mass += buf_.mass[i];
           }
           const double v_rms = (n_free > 0) ? std::sqrt(sum_v2 / n_free) : 0.0;
           const double mean_ke = (n_free > 0) ? (sum_ke / n_free) : 0.0;
